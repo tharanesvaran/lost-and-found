@@ -329,6 +329,61 @@ const getCsvDateTime=(val,tsFallback)=>{
   }
   return{date:dateStr,time:timeStr};
 };
+const avHtml=(p,size=42,fontSize=16,extraStyle='')=>{
+  const name=(p&&(p.name||p.email))||'?';
+  const letter=esc((String(name).trim()[0]||'?').toUpperCase());
+  const photo=p&&typeof p.photo==='string'?p.photo.trim():'';
+  const style=`width:${size}px;height:${size}px;font-size:${fontSize}px;${extraStyle}`;
+  if(photo&&(/^data:image\//i.test(photo)||/^https?:\/\//i.test(photo))){
+    return `<div class="av" style="${style}"><img src="${esc(photo)}" alt="${esc(name)}" data-fb="${letter}" onerror="this.parentElement.textContent=this.dataset.fb||'?'"></div>`;
+  }
+  return `<div class="av" style="${style}">${letter}</div>`;
+};
+async function compressProfilePhoto(file){
+  if(!file)throw new Error('No file selected.');
+  if(!file.type||!file.type.startsWith('image/'))throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  if(file.size>15*1024*1024)throw new Error('Image is too large (max 15 MB).');
+  let src=null, closeBitmap=null;
+  if(typeof createImageBitmap==='function'){
+    try{
+      const bmp=await createImageBitmap(file);
+      src=bmp;
+      closeBitmap=()=>bmp.close&&bmp.close();
+    }catch(e){}
+  }
+  if(!src){
+    src=await new Promise((res,rej)=>{
+      const reader=new FileReader();
+      reader.onload=()=>{
+        const img=new Image();
+        img.onload=()=>res(img);
+        img.onerror=()=>rej(new Error('Could not read this image.'));
+        img.src=reader.result;
+      };
+      reader.onerror=()=>rej(new Error('Could not read file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+  try{
+    const w=src.width||src.naturalWidth, h=src.height||src.naturalHeight;
+    if(!w||!h)throw new Error('Invalid image dimensions.');
+    const side=Math.min(w,h), sx=Math.floor((w-side)/2), sy=Math.floor((h-side)/2);
+    const encode=(dim,q)=>{
+      const c=document.createElement('canvas');
+      c.width=dim; c.height=dim;
+      const ctx=c.getContext('2d');
+      ctx.fillStyle='#ffffff';
+      ctx.fillRect(0,0,dim,dim);
+      ctx.drawImage(src,sx,sy,side,side,0,0,dim,dim);
+      return c.toDataURL('image/jpeg',q);
+    };
+    let out=encode(256,0.78);
+    if(out.length>160000) out=encode(192,0.65);
+    return out;
+  }finally{
+    closeBitmap&&closeBitmap();
+  }
+}
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 
 const ICONS={
@@ -348,6 +403,7 @@ const ICONS={
  card:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',cert:'<path d="M5 3h14v14H5z"/><path d="M8 8h8M8 12h5M14 21l2-3 2 3v-4"/>',more:'<circle cx="5" cy="12" r="1.500"/><circle cx="12" cy="12" r="1.500"/><circle cx="19" cy="12" r="1.500"/>',
  copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',dl:'<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>',
  bell:'<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
+ cam:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
  spark:'<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'};
 const ic=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]||ICONS.more}</svg>`;
 const CATS=[['Phone','phone'],['Wallet','wallet'],['Laptop','laptop'],['Keys','key'],['Bag','bag'],['Water bottle','bottle'],['Books / notes','book'],['Earphones','ear'],['Watch / jewellery','watch'],['Clothing','shirt'],['ID card','id'],['ATM card','card'],['Certificate','cert'],['Other','more']];
@@ -801,7 +857,12 @@ function startApp(){
       sub('adminAllowlist','allowlist');
       sub('adminUsers','adminUsers');
     }
-    else sub('data/users/'+S.me.id,'reports',()=>{S.reports=S.reports.filter(r=>r.kind);checkStudentMatches()});
+    else sub('data/users/'+S.me.id,'reports',()=>{
+      const profDoc=S.reports.find(r=>r.id==='profile');
+      if(profDoc){const{id:_pid,...pdata}=profDoc;S.profile={...(S.profile||{}),...pdata}}
+      S.reports=S.reports.filter(r=>r.kind);
+      checkStudentMatches();
+    });
   }
   S.view=S.role==='admin'?'dash':'browse';draw();
 }
@@ -1156,15 +1217,15 @@ VIEWS.profile=()=>{
     :'';
 
   const subtitleHint=S.isManager
-    ?`Primary Manager role. You have full administrative rights to edit your name, Gmail address, department, and contact phone number.`
+    ?`Primary Manager role. You have full administrative rights to edit your name, Gmail address, department, profile photo, and contact phone number.`
     :(isAdmin
       ?`Staff administrative role. You can update your name, department, and contact phone number. Your Gmail address is managed by the manager.`
-      :`Name, roll number, department, and Gmail address are verified college records and can only be changed by the manager. You can update your contact number and year of study anytime.`);
+      :`Name, roll number, department, Gmail address, and profile photo are verified college records and can only be changed by the manager. You can update your contact number and year of study anytime.`);
 
   return head(headerTitle,headerSubtitle,editBtn)+
    `<div class="card rise" style="max-width:640px">
      <div class="row">
-       <div class="av" style="width:56px;height:56px;font-size:22px">${esc((p.name||'?')[0])}</div>
+       ${avHtml(p,56,22)}
        <div class="grow">
          <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
            <div>
@@ -1289,7 +1350,7 @@ VIEWS.dash=()=>{
   `<div class="card rise" style="margin-bottom:14px;background:var(--surface2);border:1px solid var(--line);border-radius:18px;padding:14px 18px">
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;cursor:pointer" onclick="S.view='profile';draw(true)">
-        <div class="av" style="width:44px;height:44px;font-size:18px">${esc((profName||'?')[0])}</div>
+        ${avHtml(S.profile||{name:profName},44,18)}
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <b style="font-size:15px;color:var(--fg)">${esc(profName)}</b>
@@ -1371,7 +1432,7 @@ function drawItems(){
 
     return `<article class="card tilt rise stud-card" style="--i:${Math.min(n,8)};border-left:4px solid var(--hot)">
       <div style="display:flex;gap:12px;align-items:flex-start">
-        <div class="av" style="background:var(--hot-soft);color:var(--hot);flex:none">${esc((studentName||'?')[0])}</div>
+        ${avHtml(p.uid?p:{name:studentName},44,18,'background:var(--hot-soft);color:var(--hot);')}
         <div class="stud-card-body">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
             <div>
@@ -1542,10 +1603,19 @@ AFTER.add=()=>{const sync=()=>{const c=$('#ac').value,v=VALUABLES.includes(c),s=
 
 VIEWS.claims=()=>{const l=S.claims.slice().sort((a,b)=>b.ts-a.ts);
   return head('Claims','Check answers, then move each claim along.')+(l.length?`<div class="list">${l.map(c=>{const a=(S.answers.find(x=>x.id===c.studentId)||{})[c.id]||{},it=S.priv.find(i=>i.id===c.itemId)||{};const m1=a.a1&&it.a1&&a.a1.trim().toLowerCase()===it.a1.trim().toLowerCase();
+   const claimant=who(c);
    const isLocked=c.lockedUntil && now()<c.lockedUntil;
    const lockMins=isLocked?Math.max(1,Math.ceil((c.lockedUntil-now())/60000)):0;
    const nxt={requested:['approved','Approve'],approved:['ready','Mark ready for pickup'],ready:['collected','Record handover']}[c.status];
-   return `<article class="card rise"><div class="row"><div class="ic">${ic(catIcon(c.cat))}</div><div class="grow"><b>${esc(c.itemDesc)}</b><div class="meta"><span>${ic('user')}${esc(who(c).name)} · ${esc(who(c).roll)}</span><span>${fmtDate(c.ts)}</span><span>${ic('box')}${esc(it.storage||'')}</span></div></div><div class="row" style="gap:6px">${isLocked?`<span class="pill p-expired" style="display:inline-flex;align-items:center;gap:4px">${ic('lock')} Locked (${lockMins}m)</span>`:''}<span class="pill ${c.status==='collected'?'p-returned':c.status==='rejected'?'p-expired':c.status==='ready'?'p-new':'p-claimed'}">${c.status==='ready'?'ready (code active)':c.status}</span></div></div>
+   return `<article class="card rise"><div class="row"><div class="ic">${ic(catIcon(c.cat))}</div><div class="grow"><b>${esc(c.itemDesc)}</b><div class="meta"><span>${fmtDate(c.ts)}</span><span>${ic('box')}${esc(it.storage||'')}</span></div></div><div class="row" style="gap:6px">${isLocked?`<span class="pill p-expired" style="display:inline-flex;align-items:center;gap:4px">${ic('lock')} Locked (${lockMins}m)</span>`:''}<span class="pill ${c.status==='collected'?'p-returned':c.status==='rejected'?'p-expired':c.status==='ready'?'p-new':'p-claimed'}">${c.status==='ready'?'ready (code active)':c.status}</span></div></div>
+   <div class="row" style="gap:10px;margin-top:10px;padding:9px 12px;background:var(--surface2);border-radius:12px">
+     ${avHtml(claimant,38,15)}
+     <div class="grow" style="min-width:0">
+       <b style="font-size:13.5px;display:block">${esc(claimant.name||'Student')}</b>
+       <div class="hint" style="font-size:12px">${esc(claimant.roll||'No roll no.')}${claimant.dept?' · '+esc(claimant.dept):''}${claimant.year?' · '+esc(claimant.year):''}</div>
+     </div>
+     ${claimant.photo?`<span class="pill p-new" style="font-size:11px">${ic('cam')} Photo on file</span>`:''}
+   </div>
    ${c.status==='requested'?`<div class="cmp"><div><small>${esc(it.q1||'Question 1')}</small>Student: <b>${esc(a.a1||'')}</b></div><div><small>Recorded answer</small><b class="${m1?'ok':'no'}">${esc(it.a1||'none')}</b> ${m1?'(matches)':'(differs)'}</div>${it.q2?`<div><small>${esc(it.q2)}</small>Student: <b>${esc(a.a2||'')}</b></div><div><small>Recorded answer</small><b>${esc(it.a2||'none')}</b></div>`:''}</div>`:''}
    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">${nxt?`<button class="btn sm" data-act="${c.id}" data-to="${nxt[0]}">${isLocked?'Locked - View':nxt[1]}</button>`:''}${c.status==='requested'?`<button class="btn ghost sm" data-act="${c.id}" data-to="rejected">Reject</button>`:''}</div></article>`}).join('')}</div>`:empty('check','No claims yet','Claims appear here when students tap "This is mine".'))};
 AFTER.claims=()=>$$('[data-act]').forEach(b=>b.onclick=()=>{const c=S.claims.find(x=>x.id===b.dataset.act),to=b.dataset.to;if(to==='collected')return handoverModal(c);setClaim(c,to)});
@@ -1577,9 +1647,16 @@ function handoverModal(c){
   const isLocked=curClaim.lockedUntil && now()<curClaim.lockedUntil;
   const lockMins=isLocked?Math.max(1,Math.ceil((curClaim.lockedUntil-now())/60000)):0;
 
-  modal(`<h3>Record handover</h3><p class="hint">Verify student identity &amp; 6-digit handover code before releasing the item.</p>
+  modal(`<h3>Record handover</h3><p class="hint">Verify student face, college ID card &amp; 6-digit handover code before releasing the item.</p>
     <form id="hf" class="list" style="gap:12px;margin-top:12px">
-      <div class="cmp"><div><small>Student</small>${esc(p.name||'')}</div><div><small>Roll number</small>${esc(p.roll||'')}</div></div>
+      <div class="row" style="gap:14px;padding:12px;background:var(--surface2);border-radius:14px;border:1px solid var(--line)">
+        ${avHtml(p,64,24,'border:2px solid var(--brand)')}
+        <div class="grow" style="min-width:0">
+          <b style="font-size:16px;display:block;color:var(--fg)">${esc(p.name||'Student')}</b>
+          <div class="hint" style="font-size:12.5px;margin-top:2px">${esc(p.roll||'No roll number')}${p.dept?' · '+esc(p.dept):''}${p.year?' · '+esc(p.year):''}</div>
+          ${p.photo?`<span class="pill p-new" style="font-size:11px;margin-top:6px">${ic('shield')} Verified profile photo</span>`:`<div class="hint" style="font-size:11.5px;margin-top:4px">No profile photo uploaded</div>`}
+        </div>
+      </div>
       ${rw?`<div class="banner" style="margin:0">${ic('spark')}${esc(rw.name)} found this item. The return will be added to their history.</div>`:''}
       
       ${isLocked?`<div class="banner" style="margin:0;background:var(--bad-soft);border-color:var(--bad);color:var(--bad)">
@@ -1692,7 +1769,7 @@ function drawStudents(){
     }
     return `<article class="card tilt rise stud-card" style="--i:${Math.min(n,8)}">
     <div style="display:flex;gap:12px;align-items:flex-start">
-      <div class="av">${esc((p.name||'?')[0])}</div>
+      ${avHtml(p,44,18)}
       <div class="stud-card-body">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
           <div>
@@ -1892,6 +1969,7 @@ function editStudentModal(student, isSelf=false){
   let canEditPhone=true;
   let canEditEmail=false;
   let canEditYear=false;
+  const canEditPhoto=!!S.isManager;
 
   let title='Edit profile';
   let subtitle='';
@@ -1926,7 +2004,7 @@ function editStudentModal(student, isSelf=false){
       canEditEmail=false;
       canEditYear=true;
       title='Edit your profile';
-      subtitle='You can update your contact number and year of study. Name, roll number, department, and Gmail address are verified college records and can only be changed by staff.';
+      subtitle='You can update your contact number and year of study. Name, roll number, department, Gmail address, and profile photo are verified college records and can only be changed by the manager.';
     }
   } else {
     // Editing another user's profile
@@ -1939,7 +2017,7 @@ function editStudentModal(student, isSelf=false){
       canEditEmail=true;
       canEditYear=true;
       title='Edit student details';
-      subtitle='Manager controls: Update verified registration information for '+esc(p.name||'Student')+'.';
+      subtitle='Manager controls: Update verified registration details and profile photo for '+esc(p.name||'Student')+'.';
     } else if(S.role==='admin'){
       // Admin can edit only students details, not manager
       canEditName=true;
@@ -1949,9 +2027,31 @@ function editStudentModal(student, isSelf=false){
       canEditEmail=false; // admin cannot edit Gmail; only manager can edit Gmail
       canEditYear=true;
       title='Edit student details';
-      subtitle='Admin controls: Update student registration details for '+esc(p.name||'Student')+'. (Student Gmail is managed by the manager).';
+      subtitle='Admin controls: Update student registration details for '+esc(p.name||'Student')+'. (Gmail and profile photo are managed by the manager).';
     }
   }
+
+  let pendingPhoto=typeof p.photo==='string'?p.photo:'';
+  const photoSection=canEditPhoto
+    ? `<div style="display:flex;align-items:center;gap:14px;padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:14px;flex-wrap:wrap">
+         <div id="es_photo_prev">${avHtml(p,64,24)}</div>
+         <div class="grow" style="min-width:170px">
+           <b style="font-size:13.5px;display:block">Profile photo <span style="font-size:11px;font-weight:600;color:var(--brand)">(Manager Editable)</span></b>
+           <div class="hint" style="font-size:11.5px;margin:2px 0 8px">Visible on profile, students list, claims &amp; handover.</div>
+           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+             <input type="file" id="es_photo_file" accept="image/*" hidden>
+             <button type="button" class="btn ghost sm" id="es_photo_btn">${ic('cam')}<span id="es_photo_btn_lbl">${pendingPhoto?'Edit photo':'Add photo'}</span></button>
+             <button type="button" class="btn ghost sm bad" id="es_photo_rm" style="${pendingPhoto?'':'display:none'}">${ic('x')}Remove photo</button>
+           </div>
+         </div>
+       </div>`
+    : `<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--surface2);border:1px solid var(--line);border-radius:14px">
+         ${avHtml(p,52,20)}
+         <div class="grow" style="min-width:0">
+           <b style="font-size:13px;display:block">Profile photo <span style="font-size:11px;font-weight:600;color:var(--muted)">(Locked · Manager only)</span></b>
+           <div class="hint" style="font-size:11.5px;margin-top:2px">Profile photos can only be added, edited, or removed by the manager.</div>
+         </div>
+       </div>`;
 
   const nameInput=canEditName
     ? `<label class="f">Full name<input class="in" id="es_name" required value="${esc(p.name||'')}"></label>`
@@ -1980,13 +2080,52 @@ function editStudentModal(student, isSelf=false){
 
   modal(`<h3>${title}</h3><p class="hint">${subtitle}</p>
     <form id="esf" class="grid2" style="grid-template-columns:1fr;margin-top:12px">
+      ${photoSection}
       ${nameInput}
       <div class="grid2">${rollInput}${phoneInput}</div>
       ${emailInput}
       <div class="grid2">${yearInput}${deptInput}</div>
       <div class="msg-bad" id="es_err"></div>
-      <button class="btn" style="margin-top:6px;width:100%">Save changes</button>
+      <button class="btn" id="es_save_btn" style="margin-top:6px;width:100%">Save changes</button>
     </form>`,(s,close)=>{
+    if(canEditPhoto){
+      const fIn=$('#es_photo_file',s), pBtn=$('#es_photo_btn',s), rBtn=$('#es_photo_rm',s), prev=$('#es_photo_prev',s), lbl=$('#es_photo_btn_lbl',s), saveBtn=$('#es_save_btn',s);
+      const syncPrev=()=>{
+        if(prev) prev.innerHTML=avHtml({name:($('#es_name',s)?.value||p.name||'?'),email:p.email,photo:pendingPhoto},64,24);
+        if(lbl) lbl.textContent=pendingPhoto?'Edit photo':'Add photo';
+        if(rBtn) rBtn.style.display=pendingPhoto?'inline-flex':'none';
+      };
+      if(pBtn&&fIn){
+        pBtn.onclick=()=>fIn.click();
+        fIn.onchange=async()=>{
+          const file=fIn.files&&fIn.files[0];
+          if(!file)return;
+          $('#es_err',s).textContent='';
+          if(saveBtn)saveBtn.disabled=true;
+          if(lbl)lbl.textContent='Processing...';
+          try{
+            pendingPhoto=await compressProfilePhoto(file);
+            syncPrev();
+            toast('Photo ready. Click Save changes.');
+          }catch(err){
+            console.error(err);
+            $('#es_err',s).textContent=err.message||'Could not process photo.';
+            syncPrev();
+          }finally{
+            fIn.value='';
+            if(saveBtn)saveBtn.disabled=false;
+          }
+        };
+      }
+      if(rBtn){
+        rBtn.onclick=()=>{
+          pendingPhoto='';
+          $('#es_err',s).textContent='';
+          syncPrev();
+          toast('Photo removed. Click Save changes.');
+        };
+      }
+    }
     $('#esf',s).onsubmit=async e=>{
       e.preventDefault();
       const newName=canEditName?($('#es_name',s).value.trim()||p.name||''):(p.name||'');
@@ -1995,6 +2134,7 @@ function editStudentModal(student, isSelf=false){
       const newPhone=$('#es_phone',s).value.trim();
       const newEmail=canEditEmail?($('#es_email',s).value.trim().toLowerCase()||p.email||''):(p.email||'');
       const newYear=isSelfStaff?(p.year||''):($('#es_year',s)?$('#es_year',s).value:(p.year||''));
+      const newPhoto=canEditPhoto?pendingPhoto:(p.photo||'');
 
       const updated={
         uid:p.uid||S.me.id,
@@ -2004,9 +2144,11 @@ function editStudentModal(student, isSelf=false){
         phone:newPhone,
         email:newEmail,
         year:newYear,
+        photo:newPhoto,
         at:p.at||now()
       };
       if(p.role) updated.role=p.role;
+      if(p.notifsEnabled!==undefined) updated.notifsEnabled=p.notifsEnabled;
 
       try{
         await S.db.collection('profiles').doc(updated.uid).set(updated);
