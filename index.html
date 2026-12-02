@@ -1161,11 +1161,23 @@ function afterReport(kind){
 }
 AFTER.lostrep=()=>afterReport('lost');
 function historyCard(){const me=S.me.id;
-  const lost=S.reports.filter(r=>r.kind==='lost').map(r=>({t:'lost',desc:`${r.cat}: ${r.desc.slice(0,70)}`,at:r.ts,zone:r.zone}));
+  const lost=S.reports.filter(r=>r.kind==='lost').map(r=>({t:'lost',id:r.id,studentId:r.studentId||me,status:r.status||'open',desc:`${r.cat}: ${r.desc.slice(0,70)}`,at:r.ts,zone:r.zone}));
   const got=S.claims.filter(c=>c.studentId===me&&c.status==='collected').map(c=>({t:'got',desc:c.itemDesc,at:c.ts}));
-  const all=[...lost,...got].sort((a,b)=>b.at-a.at),L={lost:['Reported lost','p-claimed'],got:['Got back','p-new']};
+  const all=[...lost,...got].sort((a,b)=>b.at-a.at);
   return `<div class="sec">Your history</div><div class="stats" style="max-width:640px">${[['Lost reports filed',lost.length,'var(--hot)'],['Own items got back',got.length,'var(--info)']].map(([l,n,c],k)=>`<div class="stat rise" style="--c:${c};--i:${k}"><b data-count="${n}">0</b><span>${l}</span></div>`).join('')}</div>
-  <div class="card rise" style="max-width:640px">${all.length?all.map(h=>`<div class="lb"><span class="grow">${esc(h.desc)}<div class="hint">${fmtDate(h.at)}${h.zone?' · '+esc(h.zone):''}</div></span><span class="pill ${L[h.t][1]}">${L[h.t][0]}</span></div>`).join(''):'<p class="hint" style="margin:0">Nothing yet. Lost reports you file and items you recover will appear here.</p>'}</div>`}
+  <div class="card rise" style="max-width:640px">${all.length?all.map(h=>{
+    let actionHtml='';
+    if(h.t==='lost'){
+      const isResolved=h.status==='resolved';
+      const isOwner=S.role==='student'&&h.studentId===me;
+      actionHtml=isResolved
+        ?`<span class="pill p-returned">${ic('check')}Resolved</span>`
+        :`<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><span class="pill p-claimed">Reported lost</span>${isOwner?`<button class="btn ghost sm" data-student-resolve="${esc(h.id)}" style="padding:4px 10px;font-size:12px">${ic('check')}Mark resolved</button>`:''}</div>`;
+    }else{
+      actionHtml=`<span class="pill p-new">Got back</span>`;
+    }
+    return `<div class="lb" style="gap:10px;flex-wrap:wrap"><span class="grow">${esc(h.desc)}<div class="hint">${fmtDate(h.at)}${h.zone?' · '+esc(h.zone):''}</div></span>${actionHtml}</div>`;
+  }).join(''):'<p class="hint" style="margin:0">Nothing yet. Lost reports you file and items you recover will appear here.</p>'}</div>`}
 function adminActivityCard(){
   const myName=S.adminName||S.me?.name||'';
   const myItems=S.priv.filter(i=>i.loggedBy===myName);
@@ -1308,30 +1320,68 @@ AFTER.profile=()=>{
       }
     };
   }
+  if(S.role==='student'){
+    $$('[data-student-resolve]').forEach(b=>b.onclick=()=>confirmResolveLostModal(b.dataset.studentResolve));
+  }
 };
 
 /* ================= ADMIN VIEWS ================= */
 const allItems=()=>S.priv.slice().sort((a,b)=>b.foundAt-a.foundAt);
+function confirmResolveLostModal(reportId){
+  if(S.role!=='student'||!S.me){
+    toast('Access denied: Only the student who posted this lost report can mark it as resolved.');
+    return;
+  }
+  const rep=S.reports.find(r=>r.id===reportId&&r.kind==='lost');
+  if(!rep||(rep.studentId&&rep.studentId!==S.me.id)){
+    toast('Access denied: You can only mark your own lost reports as resolved.');
+    return;
+  }
+  if(rep.status==='resolved'){
+    toast('This lost report is already marked as resolved.');
+    return;
+  }
+  modal(`<h3>Mark lost item as resolved?</h3><p class="hint">Confirm that you found your item or want to close this lost report for <b>${esc(rep.cat||'item')}</b>: "${esc((rep.desc||'').slice(0,90))}".</p><div class="row" style="margin-top:16px;gap:10px;justify-content:flex-end"><button class="btn ghost" id="cxlRes">Cancel</button><button class="btn" id="cfmRes">${ic('check')}Mark resolved</button></div>`,(s,close)=>{
+    $('#cxlRes',s).onclick=close;
+    $('#cfmRes',s).onclick=async()=>{
+      const btn=$('#cfmRes',s);
+      if(btn){btn.disabled=true;btn.textContent='Updating...';}
+      await resolveLostReport(reportId,S.me.id);
+      close();
+    };
+  });
+}
 async function resolveLostReport(reportId,studentId){
+  if(S.role!=='student'||!S.me){
+    toast('Access denied: Only the student who posted this lost report can mark it as resolved.');
+    return;
+  }
+  const rep=S.reports.find(r=>r.id===reportId&&r.kind==='lost')||S.lost.find(x=>x.id===reportId);
+  const ownerId=(rep&&rep.studentId)||studentId;
+  if(!ownerId||ownerId!==S.me.id){
+    toast('Access denied: You can only mark your own lost reports as resolved.');
+    return;
+  }
+  if(rep&&rep.status==='resolved'){
+    toast('This lost report is already marked as resolved.');
+    return;
+  }
   try{
-    if(studentId){
-      const lDoc=S.db.collection('lost').doc(studentId);
-      const d=await lDoc.get().catch(()=>null);
-      if(d&&d.exists&&d.data()&&d.data()[reportId]){
-        const cur=d.data()[reportId];
-        await lDoc.set({...d.data(),[reportId]:{...cur,status:'resolved'}});
-      }else{
-        await S.db.collection('lost').doc(reportId).update({status:'resolved'}).catch(()=>{});
-      }
-      await S.db.doc('data/users/'+studentId+'/rep_'+reportId).update({status:'resolved'}).catch(()=>{});
+    const lDoc=S.db.collection('lost').doc(S.me.id);
+    const d=await lDoc.get().catch(()=>null);
+    if(d&&d.exists&&d.data()&&d.data()[reportId]){
+      const cur=d.data()[reportId];
+      await lDoc.set({...d.data(),[reportId]:{...cur,status:'resolved',resolvedAt:now()}});
     }else{
-      await S.db.collection('lost').doc(reportId).update({status:'resolved'}).catch(()=>{});
+      await S.db.collection('lost').doc(reportId).update({status:'resolved',resolvedAt:now()}).catch(()=>{});
     }
-    const idx=S.lost.findIndex(x=>x.id===reportId);
-    if(idx>=0)S.lost[idx].status='resolved';
-    toast('Lost report marked resolved');
-    if(S.view==='dash')drawItems();
-    else if(S.view==='matches')paint(false);
+    await S.db.doc('data/users/'+S.me.id+'/rep_'+reportId).update({status:'resolved',resolvedAt:now()}).catch(()=>{});
+    const rIdx=S.reports.findIndex(r=>r.id===reportId);
+    if(rIdx>=0)S.reports[rIdx].status='resolved';
+    const lIdx=S.lost.findIndex(x=>x.id===reportId);
+    if(lIdx>=0)S.lost[lIdx].status='resolved';
+    toast('Lost report marked as resolved');
+    paint(false);
   }catch(err){console.error(err);toast('Could not resolve report: '+(err.message||'error'))}
 }
 
@@ -1456,8 +1506,8 @@ function drawItems(){
           ${bestMatch?`<div class="banner" style="margin:10px 0 0;padding:10px 14px;background:var(--brand-soft);border:1px solid var(--brand);color:var(--brand);cursor:pointer;border-radius:12px;font-size:13px" onclick="S.view='matches';draw(true)">
             ${ic('spark')}<b>${bestMatch.p}% Match found with stored item:</b> "${esc(bestMatch.i.desc)}" (${esc(bestMatch.i.storage||'Admin office')}) · <u>View in Matches &rarr;</u>
           </div>`:''}
-          <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
-            ${l.status!=='resolved'?`<button class="btn sm" data-resolve-lost="${esc(l.id)}" data-student="${esc(l.studentId||'')}">${ic('check')}Mark resolved</button>`:''}
+          <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap;align-items:center">
+            ${l.status!=='resolved'?`<span class="hint" style="font-size:12px;display:inline-flex;align-items:center;gap:5px">${ic('lock')}Only the posting student can mark resolved</span>`:''}
             ${bestMatch?`<button class="btn ghost sm" onclick="S.view='matches';draw(true)">${ic('spark')}View Match</button>`:''}
           </div>
         </div>
@@ -1527,7 +1577,6 @@ function drawItems(){
   $$('[data-del]').forEach(b=>b.onclick=()=>{if(b.dataset.s){delItem(b.dataset.del)}else{b.dataset.s=1;b.textContent='Confirm';b.classList.add('bad');setTimeout(()=>{if(b.isConnected){b.textContent='Remove';b.classList.remove('bad');delete b.dataset.s}},3000)}});
   $$('[data-disp]').forEach(s=>s.onchange=()=>updItem(s.dataset.disp,{disposition:s.value}));
   $$('[data-direct]').forEach(b=>b.onclick=()=>updItem(b.dataset.direct,{status:'returned'}).then(()=>toast('Marked returned')));
-  $$('[data-resolve-lost]').forEach(b=>b.onclick=()=>resolveLostReport(b.dataset.resolveLost,b.dataset.student));
   $('#allToLostFilterBtn')&&($('#allToLostFilterBtn').onclick=()=>{
     S.filter='lost';
     $$('.chip').forEach(x=>x.classList.toggle('on',x.dataset.f==='lost'));
@@ -2373,8 +2422,9 @@ VIEWS.matches=()=>{
         <div class="meta" style="margin:8px 0"><span>${ic('pin')}${esc(it.loc)}</span><span>${ic('clock')}${fmtDate(it.date||it.foundAt)}</span></div>
         <div class="hint">Matched with your lost report: <i>"${esc(l.desc)}"</i></div>
         <div class="hint" style="margin-top:4px">Why: ${esc(why(match.w))}</div></div></div>
-        <div style="margin-top:12px;display:flex;gap:10px;align-items:center">
+        <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           ${claimed?'<span class="pill p-new">Claim submitted</span>':`<button class="btn sm" data-claim="${esc(it.id)}">This is mine</button>`}
+          ${(!l.studentId||l.studentId===S.me.id)&&l.status!=='resolved'?`<button class="btn ghost sm" data-student-resolve="${esc(l.id)}">${ic('check')}Mark lost report resolved</button>`:''}
         </div></article>`;
       }).join('')).join('')}</div>`:empty('spark','No matches yet','When an item handed in to the admin office matches your lost report with 75% accuracy or higher, it appears here and notifies you automatically.'));
   }
@@ -2384,14 +2434,12 @@ VIEWS.matches=()=>{
   `<div class="sec" style="margin-top:0">Likely matches</div>${res.length?`<div class="list">${res.map(({l,c})=>{const best=c[0];return `<article class="card rise"><div class="row"><div class="ic v">${ic('spark')}</div><div class="grow"><b>${esc(l.name||'Student')} lost: ${esc(l.desc)}</b><div class="meta"><span>${esc(l.cat)}</span><span>${ic('pin')}${esc(l.zone||'Campus')}</span><span>${ic('clock')}Lost: ${fmtDate(l.when||l.whenTs||l.ts)}</span></div></div><span class="pill p-new">${best.p}% match</span></div>
    <div class="cmp"><div><small>Best found item</small>${esc(best.i.desc)}</div><div><small>Stored at</small>${esc(best.i.storage||'Admin office')}${best.i.locked?' (locked)':''}</div></div><div class="hint">Why: ${esc(why(best.w))}</div>
    ${c.length>1?`<div class="hint" style="margin-top:6px">Other possible: ${c.slice(1).map(x=>esc(x.i.desc)+' ('+x.p+'%)').join(' · ')}</div>`:''}
-   <div class="meta">Contact: ${esc(l.phone||(S.profiles.find(p=>p.uid===l.studentId)||{}).phone||'')} · ${esc(l.email||(S.profiles.find(p=>p.uid===l.studentId)||{}).email||'')}</div><button class="btn sm" style="margin-top:10px" data-lost="${esc(l.id)}" data-student="${esc(l.studentId||'')}">${ic('check')}Mark resolved</button></article>`}).join('')}</div>`:(note?'':'<p class="hint">No matches of 75% or higher right now.</p>')}`};
+   <div class="meta">Contact: ${esc(l.phone||(S.profiles.find(p=>p.uid===l.studentId)||{}).phone||'')} · ${esc(l.email||(S.profiles.find(p=>p.uid===l.studentId)||{}).email||'')}</div><div class="hint" style="margin-top:10px;font-size:12px;display:flex;align-items:center;gap:5px">${ic('lock')}Only the student who posted this lost report can mark it as resolved.</div></article>`}).join('')}</div>`:(note?'':'<p class="hint">No matches of 75% or higher right now.</p>')}`};
 AFTER.matches=()=>{
   $$('[data-claim]').forEach(b=>b.onclick=()=>claimModal(b.dataset.claim));
-  $$('[data-lost]').forEach(b=>b.onclick=async()=>{
-    const l=S.lost.find(x=>x.id===b.dataset.lost);if(!l)return;
-    b.disabled=true;
-    await resolveLostReport(l.id,l.studentId);
-  });
+  if(S.role==='student'){
+    $$('[data-student-resolve]').forEach(b=>b.onclick=()=>confirmResolveLostModal(b.dataset.studentResolve));
+  }
 };
 
 VIEWS.reports=()=>{const it=S.priv,by=k=>Object.entries(it.reduce((m,i)=>(m[i[k]]=(m[i[k]]||0)+1,m),{})).sort((a,b)=>b[1]-a[1]),cats=by('cat'),locs=by('loc'),mx=Math.max(1,...cats.map(x=>x[1]),...locs.map(x=>x[1]));
