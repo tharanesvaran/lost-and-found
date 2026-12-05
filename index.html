@@ -846,12 +846,32 @@ function extractLostReports(docs){
 function sub(path,key,map){const ref=S.db.collection(path);const q=(S.role!=='admin'&&path==='claims'&&ref.where)?ref.where('studentId','==',S.me.id):ref;UNSUBS.push(q.onSnapshot(s=>{S[key]=s.docs.map(d=>({id:d.id,...d.data()}));if(map)map();changed()},()=>{S[key]=[];changed()}))}
 function startApp(){
   if(!subsStarted){subsStarted=true;
-    sub('items','items',()=>{if(S.role==='student')checkStudentMatches()});sub('claims','claims',()=>{if(S.role==='student')checkClaimLockouts()});sub('returns','returns');
+    sub('items','items',()=>{
+      itemsLoaded=true;
+      if(S.role==='student'){
+        checkStudentNewItems();
+        checkStudentMatches();
+      }
+    });
+    sub('claims','claims',()=>{
+      checkClaimStatusUpdates();
+      if(S.role==='student')checkClaimLockouts();
+    });
+    sub('returns','returns');
     UNSUBS.push(S.db.doc('settings/main').onSnapshot(d=>{if(d.exists)S.settings={...S.settings,...d.data()};changed()},()=>{}));
     if(S.role==='admin'){
-      sub('itemPrivate','priv',sweepExpiry);
+      sub('itemPrivate','priv',()=>{
+        privLoaded=true;
+        sweepExpiry();
+        checkAdminMatches();
+      });
       sub('claimAnswers','answers');
-      sub('lost','lost',()=>{S.lost=extractLostReports(S.lost);checkAdminLostReports()});
+      sub('lost','lost',()=>{
+        lostLoaded=true;
+        S.lost=extractLostReports(S.lost);
+        checkAdminLostReports();
+        checkAdminMatches();
+      });
       sub('profiles','profiles');
       sub('handovers','handovers');
       sub('adminAllowlist','allowlist');
@@ -861,6 +881,7 @@ function startApp(){
       const profDoc=S.reports.find(r=>r.id==='profile');
       if(profDoc){const{id:_pid,...pdata}=profDoc;S.profile={...(S.profile||{}),...pdata}}
       S.reports=S.reports.filter(r=>r.kind);
+      reportsLoaded=true;
       checkStudentMatches();
     });
   }
@@ -1030,10 +1051,20 @@ function confirmSignOutModal(){
 async function doSignOut(){
   UNSUBS.splice(0).forEach(f=>{try{f&&f()}catch(e){}});
   subsStarted=false;
+  itemsLoaded=false;
+  reportsLoaded=false;
+  privLoaded=false;
+  lostLoaded=false;
+  seenStudentItemIds.clear();
+  studentItemsInit=false;
   seenMatchPairIds.clear();
   studentMatchInit=false;
+  seenAdminMatchPairs.clear();
+  adminMatchInit=false;
   seenLostIds.clear();
   adminLostInit=false;
+  seenClaimStatuses.clear();
+  claimStatusInit=false;
   seenClaimLockouts.clear();
   Object.assign(S,{items:[],priv:[],claims:[],answers:[],lost:[],found:[],profiles:[],handovers:[],reports:[],allowlist:[],adminUsers:[]});
   S.role=null;S.isManager=false;S.me=null;S.profile=null;S.pick=null;
@@ -1084,6 +1115,21 @@ function claimModal(id){const it=S.items.find(i=>i.id===id);if(!it)return;
   modal(`<h3>Claim: ${esc(it.desc)}</h3><p class="hint">Answer so only the real owner can collect this. Staff compare your answers with what they recorded.</p>
    <form id="cf" class="list" style="gap:12px;margin-top:14px"><label class="f">${esc(it.q1||'Describe something only the owner would know about this item.')}<input class="in" id="a1" required></label>
    ${it.q2?`<label class="f">${esc(it.q2)}<input class="in" id="a2" required></label>`:''}<button class="btn">Send claim request</button></form>`,(s,close)=>{
+    let typingNotified=false;
+    const onType=e=>{
+      if(typingNotified)return;
+      if((e.target?.value||'').trim().length>0){
+        typingNotified=true;
+        sendNotification(
+          'You are now claiming your item',
+          `Answering verification questions for "${it.desc}". Submit your answers to send the claim.`,
+          null,
+          'match'
+        );
+      }
+    };
+    $('#a1',s)&&$('#a1',s).addEventListener('input',onType);
+    $('#a2',s)&&$('#a2',s).addEventListener('input',onType);
     $('#cf',s).onsubmit=async e=>{e.preventDefault();const dup=S.claims.some(c=>c.itemId===id&&c.studentId===S.me.id&&c.status!=='rejected');if(dup){toast('You already claimed this item');return close()}
       const cid=S.db.collection('claims').doc().id;
       try{await S.db.collection('claims').doc(cid).set({itemId:id,itemDesc:it.desc,cat:it.cat,studentId:S.me.id,status:'requested',ts:now()});
@@ -2348,10 +2394,39 @@ function getStudentMatches(){
   try{return findMatches(myLost,avail)}catch(e){console.warn('Match calculation error:',e);return []}
 }
 
+let itemsLoaded=false, reportsLoaded=false, privLoaded=false, lostLoaded=false;
+
+const seenStudentItemIds=new Set();
+let studentItemsInit=false;
+function checkStudentNewItems(){
+  if(S.role!=='student')return;
+  const avail=S.items.filter(i=>i.status==='unclaimed');
+  if(!studentItemsInit){
+    avail.forEach(i=>seenStudentItemIds.add(i.id));
+    studentItemsInit=true;
+    return;
+  }
+  const newlyAdded=[];
+  avail.forEach(i=>{
+    if(!seenStudentItemIds.has(i.id)){
+      seenStudentItemIds.add(i.id);
+      newlyAdded.push(i);
+    }
+  });
+  if(newlyAdded.length){
+    const latest=newlyAdded[newlyAdded.length-1];
+    const msg=newlyAdded.length===1
+      ?`${latest.cat}: "${latest.desc}" found at ${latest.loc||'Campus'}`
+      :`${newlyAdded.length} new found items logged by staff (latest: ${latest.desc})`;
+    sendNotification('New Found Item Posted!',msg,()=>{S.view='browse';draw(true)},'alert');
+  }
+}
+
 const seenMatchPairIds=new Set();
 let studentMatchInit=false;
 function checkStudentMatches(){
   if(S.role!=='student')return;
+  if(!itemsLoaded||!reportsLoaded)return;
   const matches=getStudentMatches();
   if(!studentMatchInit){
     matches.forEach(m=>{m.c.forEach(match=>seenMatchPairIds.add(m.l.id+'_'+match.i.id))});
@@ -2374,6 +2449,38 @@ function checkStudentMatches(){
   }
 }
 
+const seenAdminMatchPairs=new Set();
+let adminMatchInit=false;
+function checkAdminMatches(){
+  if(S.role!=='admin')return;
+  if(!privLoaded||!lostLoaded)return;
+  const open=S.lost.filter(l=>l.status!=='resolved'),items=S.priv.filter(i=>i.status==='unclaimed');
+  let matches=[];
+  try{matches=findMatches(open,items)}catch(e){return}
+  if(!adminMatchInit){
+    matches.forEach(m=>{m.c.forEach(match=>seenAdminMatchPairs.add(m.l.id+'_'+match.i.id))});
+    adminMatchInit=true;
+    return;
+  }
+  const newMatches=[];
+  matches.forEach(m=>{
+    m.c.forEach(match=>{
+      const k=m.l.id+'_'+match.i.id;
+      if(!seenAdminMatchPairs.has(k)){
+        seenAdminMatchPairs.add(k);
+        newMatches.push({l:m.l,match});
+      }
+    });
+  });
+  if(newMatches.length){
+    const first=newMatches[0];
+    const msg=newMatches.length===1
+      ?`${first.match.p}% match: "${first.l.desc}" (${first.l.name||'Student'}) ↔ "${first.match.i.desc}"`
+      :`${newMatches.length} new high-accuracy matches detected (e.g. ${first.match.p}% match for "${first.l.desc}")`;
+    sendNotification('New Match Detected!',msg,()=>{S.view='matches';draw(true)},'match');
+  }
+}
+
 const seenLostIds=new Set();
 let adminLostInit=false;
 function checkAdminLostReports(){
@@ -2388,6 +2495,52 @@ function checkAdminLostReports(){
     if(!seenLostIds.has(l.id)){
       seenLostIds.add(l.id);
       sendNotification('New Lost Item Reported!',`${l.name||'Student'} reported lost: ${l.desc} at ${l.zone||'Campus grounds'}`,()=>{S.view='dash';S.filter='lost';draw(true)},'alert');
+    }
+  });
+}
+
+const seenClaimStatuses=new Map();
+let claimStatusInit=false;
+function checkClaimStatusUpdates(){
+  if(!S.role||!S.me)return;
+  const list=S.role==='admin'?S.claims:S.claims.filter(c=>c.studentId===S.me.id);
+  if(!claimStatusInit){
+    list.forEach(c=>seenClaimStatuses.set(c.id,c.status));
+    claimStatusInit=true;
+    return;
+  }
+  list.forEach(c=>{
+    const prev=seenClaimStatuses.get(c.id);
+    if(prev===undefined){
+      seenClaimStatuses.set(c.id,c.status);
+      if(S.role==='admin'){
+        const claimant=who(c);
+        sendNotification('New Claim Submitted!',`${claimant.name||'Student'} claimed "${c.itemDesc}"`,()=>{S.view='claims';draw(true)},'alert');
+      }else{
+        sendNotification('Claim Submitted!',`Your claim for "${c.itemDesc}" has been sent to staff for verification.`,()=>{S.view='myclaims';draw(true)},'match');
+      }
+      return;
+    }
+    if(prev!==c.status){
+      seenClaimStatuses.set(c.id,c.status);
+      if(S.role==='student'){
+        const navMy=()=>{S.view='myclaims';draw(true)};
+        if(c.status==='approved'){
+          sendNotification('Claim Approved!',`Staff approved your claim for "${c.itemDesc}". Prepare for pickup.`,navMy,'match');
+        }else if(c.status==='ready'){
+          const codeTxt=c.handoverCode?` (Code: ${c.handoverCode.slice(0,3)} ${c.handoverCode.slice(3)})`:'';
+          sendNotification('Ready for Pickup!',`"${c.itemDesc}" is ready at the admin office${codeTxt}. Bring your College ID.`,navMy,'match');
+        }else if(c.status==='collected'){
+          sendNotification('Item Collected!',`Handover completed for "${c.itemDesc}". Glad you got it back!`,navMy,'match');
+        }else if(c.status==='rejected'){
+          sendNotification('Claim Not Approved',`Your verification answers for "${c.itemDesc}" did not match. Visit the admin office with your College ID.`,navMy,'alert');
+        }else{
+          sendNotification('Claim Status Updated',`"${c.itemDesc}" status changed to ${c.status}.`,navMy,'alert');
+        }
+      }else if(S.role==='admin'){
+        const claimant=who(c);
+        sendNotification('Claim Status Updated',`"${c.itemDesc}" (${claimant.name||'Student'}) is now ${c.status}.`,()=>{S.view='claims';draw(true)},'alert');
+      }
     }
   });
 }
