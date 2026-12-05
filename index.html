@@ -549,15 +549,20 @@ function sbDb(sb){
   /* One shared realtime channel for the whole table. Row deletes cannot be filtered server-side, so we listen unfiltered
      and match on `col` here (a delete event still carries the primary key, which includes col). Our own writes also ping
      listeners directly, so the screen updates instantly even if realtime is not enabled on the table. */
-  const subs=new Set();let ch=null;
+  const subs=new Set();let ch=null,pollT=null;
   const ping=col=>subs.forEach(s=>{if(s.col===col)s.kick()});
-  const openChannel=()=>{if(ch)return;ch=sb.channel('lf-docs').on('postgres_changes',{event:'*',schema:'public',table:'docs'},p=>{const r=(p.new&&p.new.col)?p.new:p.old;if(r&&r.col)ping(r.col)}).subscribe()};
+  const kickAll=()=>{if(!document.hidden)subs.forEach(s=>s.kick())};
+  const onVis=()=>{if(!document.hidden)kickAll()};
+  const openChannel=()=>{
+    if(!ch)ch=sb.channel('lf-docs').on('postgres_changes',{event:'*',schema:'public',table:'docs'},p=>{const r=(p.new&&p.new.col)?p.new:p.old;if(r&&r.col)ping(r.col)}).subscribe();
+    if(!pollT){pollT=setInterval(kickAll,6000);document.addEventListener('visibilitychange',onVis)}
+  };
   const live=(col,run)=>{openChannel();const s={col,kick(){clearTimeout(s.t);s.t=setTimeout(run,40)}};subs.add(s);run();
-    return()=>{subs.delete(s);clearTimeout(s.t);if(!subs.size&&ch){sb.removeChannel(ch);ch=null}}};
+    return()=>{subs.delete(s);clearTimeout(s.t);if(!subs.size){if(ch){sb.removeChannel(ch);ch=null}if(pollT){clearInterval(pollT);pollT=null;document.removeEventListener('visibilitychange',onVis)}}}};
   const query=(col,flt)=>({
     where(f,op,v){return query(col,[f,v])},
-    onSnapshot(next,err){return live(col,async()=>{let b=sb.from('docs').select('id,data').eq('col',col);if(flt)b=b.eq('data->>'+flt[0],String(flt[1]));const r=await b;
-      if(r.error){err&&err(r.error);return}next({docs:r.data.map(x=>({id:x.id,exists:true,data:()=>x.data}))})})}});
+    onSnapshot(next,err){let lastJson;return live(col,async()=>{let b=sb.from('docs').select('id,data').eq('col',col);if(flt)b=b.eq('data->>'+flt[0],String(flt[1]));const r=await b;
+      if(r.error){err&&err(r.error);return}const json=JSON.stringify(r.data);if(json===lastJson)return;lastJson=json;next({docs:r.data.map(x=>({id:x.id,exists:true,data:()=>x.data}))})})}});
   const doc=(col,id)=>{id=id||rid();return{id,path:col+'/'+id,
     async get(){const r=await sb.from('docs').select('data').eq('col',col).eq('id',id).maybeSingle();if(r.error)throw r.error;return{id,exists:!!r.data,data:()=>r.data&&r.data.data}},
     async set(v){const r=await sb.from('docs').upsert({col,id,data:clean(v)},{onConflict:'col,id'});if(r.error)throw r.error;ping(col)},
@@ -575,8 +580,8 @@ function sbDb(sb){
       }
     },
     async delete(){const r=await sb.from('docs').delete().eq('col',col).eq('id',id);if(r.error)throw r.error;ping(col)},
-    onSnapshot(next,err){return live(col,async()=>{const r=await sb.from('docs').select('data').eq('col',col).eq('id',id).maybeSingle();
-      if(r.error){err&&err(r.error);return}next({id,exists:!!r.data,data:()=>r.data&&r.data.data})})}}};
+    onSnapshot(next,err){let lastJson;return live(col,async()=>{const r=await sb.from('docs').select('data').eq('col',col).eq('id',id).maybeSingle();
+      if(r.error){err&&err(r.error);return}const json=JSON.stringify(r.data||null);if(json===lastJson)return;lastJson=json;next({id,exists:!!r.data,data:()=>r.data&&r.data.data})})}}};
   return{collection:c=>({...query(c),doc:id=>doc(c,id),async add(v){const r=doc(c);await r.set(v);return r}}),doc:p=>{const i=p.lastIndexOf('/');return doc(p.slice(0,i),p.slice(i+1))}}}
 
 async function meFrom(u){
@@ -2511,6 +2516,21 @@ function checkAdminLostReports(){
 
 const seenClaimStatuses=new Map();
 let claimStatusInit=false;
+function notifyStudentClaimStatus(c){
+  const navMy=()=>{S.view='myclaims';draw(true)};
+  if(c.status==='approved'){
+    sendNotification('Claim Approved!',`Staff approved your claim for "${c.itemDesc}". Prepare for pickup.`,navMy,'match');
+  }else if(c.status==='ready'){
+    const codeTxt=c.handoverCode?` (Code: ${c.handoverCode.slice(0,3)} ${c.handoverCode.slice(3)})`:'';
+    sendNotification('Ready for Pickup!',`"${c.itemDesc}" is ready at the admin office${codeTxt}. Bring your College ID.`,navMy,'match');
+  }else if(c.status==='collected'){
+    sendNotification('Item Collected!',`Handover completed for "${c.itemDesc}". Glad you got it back!`,navMy,'match');
+  }else if(c.status==='rejected'){
+    sendNotification('Claim Not Approved',`Your verification answers for "${c.itemDesc}" did not match. Visit the admin office with your College ID.`,navMy,'alert');
+  }else{
+    sendNotification('Claim Status Updated',`"${c.itemDesc}" status changed to ${c.status}.`,navMy,'alert');
+  }
+}
 function checkClaimStatusUpdates(){
   if(!S.role||!S.me)return;
   const list=S.role==='admin'?S.claims:S.claims.filter(c=>c.studentId===S.me.id);
@@ -2524,33 +2544,22 @@ function checkClaimStatusUpdates(){
     if(prev===undefined){
       seenClaimStatuses.set(c.id,c.status);
       if(S.role==='admin'){
-        const claimant=who(c);
-        sendNotification('New Claim Submitted!',`${claimant.name||'Student'} claimed "${c.itemDesc}"`,()=>{S.view='claims';draw(true)},'alert');
-      }else{
-        sendNotification('Claim Submitted!',`Your claim for "${c.itemDesc}" has been sent to staff for verification.`,()=>{S.view='myclaims';draw(true)},'match');
+        if(c.status==='requested'){
+          const claimant=who(c);
+          sendNotification('New Claim Submitted!',`${claimant.name||'Student'} claimed "${c.itemDesc}"`,()=>{S.view='claims';draw(true)},'alert');
+        }
+      }else if(S.role==='student'){
+        if(c.status==='requested'){
+          sendNotification('Claim Submitted!',`Your claim for "${c.itemDesc}" has been sent to staff for verification.`,()=>{S.view='myclaims';draw(true)},'match');
+        }else{
+          notifyStudentClaimStatus(c);
+        }
       }
       return;
     }
     if(prev!==c.status){
       seenClaimStatuses.set(c.id,c.status);
-      if(S.role==='student'){
-        const navMy=()=>{S.view='myclaims';draw(true)};
-        if(c.status==='approved'){
-          sendNotification('Claim Approved!',`Staff approved your claim for "${c.itemDesc}". Prepare for pickup.`,navMy,'match');
-        }else if(c.status==='ready'){
-          const codeTxt=c.handoverCode?` (Code: ${c.handoverCode.slice(0,3)} ${c.handoverCode.slice(3)})`:'';
-          sendNotification('Ready for Pickup!',`"${c.itemDesc}" is ready at the admin office${codeTxt}. Bring your College ID.`,navMy,'match');
-        }else if(c.status==='collected'){
-          sendNotification('Item Collected!',`Handover completed for "${c.itemDesc}". Glad you got it back!`,navMy,'match');
-        }else if(c.status==='rejected'){
-          sendNotification('Claim Not Approved',`Your verification answers for "${c.itemDesc}" did not match. Visit the admin office with your College ID.`,navMy,'alert');
-        }else{
-          sendNotification('Claim Status Updated',`"${c.itemDesc}" status changed to ${c.status}.`,navMy,'alert');
-        }
-      }else if(S.role==='admin'){
-        const claimant=who(c);
-        sendNotification('Claim Status Updated',`"${c.itemDesc}" (${claimant.name||'Student'}) is now ${c.status}.`,()=>{S.view='claims';draw(true)},'alert');
-      }
+      if(S.role==='student')notifyStudentClaimStatus(c);
     }
   });
 }

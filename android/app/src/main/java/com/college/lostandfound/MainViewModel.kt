@@ -560,6 +560,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         evaluateClaimStatusNotifications(claims, isStaff = true, profiles = profiles, myUid = "")
     }
 
+    private fun notifyStudentClaimStatus(c: ClaimItem) {
+        when (c.status) {
+            "approved" -> triggerAppNotification("Claim Approved!", "Staff approved your claim for \"${c.itemDesc}\".", isAlert = false, targetTab = "myclaims")
+            "ready" -> {
+                val codePart = c.handoverCode?.takeIf { it.length == 6 }?.let { " (Code: ${it.substring(0, 3)} ${it.substring(3)})" } ?: ""
+                triggerAppNotification("Ready for Pickup!", "\"${c.itemDesc}\" is ready at the admin office$codePart. Bring your College ID.", isAlert = false, targetTab = "myclaims")
+            }
+            "collected" -> triggerAppNotification("Item Collected!", "Handover completed for \"${c.itemDesc}\". Glad you got it back!", isAlert = false, targetTab = "myclaims")
+            "rejected" -> triggerAppNotification("Claim Not Approved", "Verification answers for \"${c.itemDesc}\" did not match.", isAlert = true, targetTab = "myclaims")
+            else -> triggerAppNotification("Claim Status Updated", "\"${c.itemDesc}\" status changed to ${c.status}.", isAlert = true, targetTab = "myclaims")
+        }
+    }
+
     private fun evaluateClaimStatusNotifications(
         claims: List<ClaimItem>,
         isStaff: Boolean,
@@ -578,25 +591,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (prev == null) {
                 seenClaimStatuses[c.id] = c.status
                 if (isStaff) {
-                    triggerAppNotification("New Claim Submitted!", "$claimantName claimed \"${c.itemDesc}\"", isAlert = true, targetTab = "claims")
+                    if (c.status == "requested") {
+                        triggerAppNotification("New Claim Submitted!", "$claimantName claimed \"${c.itemDesc}\"", isAlert = true, targetTab = "claims")
+                    }
                 } else {
-                    triggerAppNotification("Claim Submitted!", "Your claim for \"${c.itemDesc}\" was sent for staff review.", isAlert = false, targetTab = "myclaims")
+                    if (c.status == "requested") {
+                        triggerAppNotification("Claim Submitted!", "Your claim for \"${c.itemDesc}\" was sent for staff review.", isAlert = false, targetTab = "myclaims")
+                    } else {
+                        notifyStudentClaimStatus(c)
+                    }
                 }
             } else if (prev != c.status) {
                 seenClaimStatuses[c.id] = c.status
-                if (isStaff) {
-                    triggerAppNotification("Claim Status Updated", "\"${c.itemDesc}\" ($claimantName) is now ${c.status}.", isAlert = true, targetTab = "claims")
-                } else {
-                    when (c.status) {
-                        "approved" -> triggerAppNotification("Claim Approved!", "Staff approved your claim for \"${c.itemDesc}\".", isAlert = false, targetTab = "myclaims")
-                        "ready" -> {
-                            val codePart = c.handoverCode?.takeIf { it.length == 6 }?.let { " (Code: ${it.substring(0, 3)} ${it.substring(3)})" } ?: ""
-                            triggerAppNotification("Ready for Pickup!", "\"${c.itemDesc}\" is ready at the admin office$codePart. Bring your College ID.", isAlert = false, targetTab = "myclaims")
-                        }
-                        "collected" -> triggerAppNotification("Item Collected!", "Handover completed for \"${c.itemDesc}\". Glad you got it back!", isAlert = false, targetTab = "myclaims")
-                        "rejected" -> triggerAppNotification("Claim Not Approved", "Verification answers for \"${c.itemDesc}\" did not match.", isAlert = true, targetTab = "myclaims")
-                        else -> triggerAppNotification("Claim Status Updated", "\"${c.itemDesc}\" status changed to ${c.status}.", isAlert = true, targetTab = "myclaims")
-                    }
+                if (!isStaff) {
+                    notifyStudentClaimStatus(c)
                 }
             }
         }
