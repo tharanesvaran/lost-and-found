@@ -1,364 +1,844 @@
 package com.college.lostandfound
 
-import android.annotation.SuppressLint
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Context
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.View
-import android.webkit.JavascriptInterface
-import android.webkit.PermissionRequest
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.viewModels
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-import com.google.android.material.button.MaterialButton
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
-    private lateinit var webView: WebView
-    private lateinit var swipeRefresh: SwipeRefreshLayout
-    private lateinit var progressBar: ProgressBar
-    private lateinit var errorLayout: LinearLayout
-    private lateinit var btnRetry: MaterialButton
+    private val vm: MainViewModel by viewModels()
 
-    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
-
-    // Register file picker for file upload in web forms (photos, documents)
-    private val filePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val intentData = result.data
-            val uris = when {
-                intentData?.clipData != null -> {
-                    val count = intentData.clipData!!.itemCount
-                    Array(count) { i -> intentData.clipData!!.getItemAt(i).uri }
-                }
-                intentData?.data != null -> arrayOf(intentData.data!!)
-                else -> null
-            }
-            fileUploadCallback?.onReceiveValue(uris)
-        } else {
-            fileUploadCallback?.onReceiveValue(null)
-        }
-        fileUploadCallback = null
-    }
-
-    companion object {
-        const val APP_URL = "https://lost-and-found-khaki-seven.vercel.app"
-        const val CHANNEL_ID = "lost_and_found_channel"
-        private const val NOTIF_PERMISSION_CODE = 101
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
-        createNotificationChannel()
         requestNotificationPermission()
+        handleIncomingIntent(intent)
 
-        webView = findViewById(R.id.webView)
-        swipeRefresh = findViewById(R.id.swipeRefreshLayout)
-        progressBar = findViewById(R.id.progressBar)
-        errorLayout = findViewById(R.id.errorLayout)
-        btnRetry = findViewById(R.id.btnRetry)
+        setContent {
+            val state by vm.ui.collectAsState()
+            val view = LocalView.current
+            val dark = state.isDarkTheme
 
-        setupWebView()
-        setupSwipeRefresh()
-        setupBackNavigation()
-
-        btnRetry.setOnClickListener {
-            if (isNetworkAvailable()) {
-                errorLayout.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-                webView.reload()
-            }
-        }
-
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-        } else {
-            loadWebsite()
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.allowFileAccess = true
-        settings.allowContentAccess = true
-        settings.setSupportMultipleWindows(true)
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-
-        // Strip "; wv" so Google OAuth doesn't reject WebView with disallowed_useragent 403
-        val defaultUa = settings.userAgentString
-        settings.userAgentString = defaultUa.replace("; wv", "")
-
-        // Disable swipe-to-refresh whenever user scrolls down so scrolling up scrolls content instead of refreshing
-        webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            swipeRefresh.isEnabled = (scrollY <= 0 && !webView.canScrollVertically(-1))
-        }
-
-        webView.viewTreeObserver.addOnScrollChangedListener {
-            swipeRefresh.isEnabled = (webView.scrollY <= 0 && !webView.canScrollVertically(-1))
-        }
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url?.toString() ?: return false
-
-                // Keep app navigation and Google OAuth inside the WebView
-                if (url.startsWith(APP_URL) ||
-                    url.contains("supabase.co") ||
-                    url.contains("accounts.google.com") ||
-                    url.contains("google.com/o/oauth2")
-                ) {
-                    return false
-                }
-
-                // Handle external links (tel:, mailto:, maps, external websites)
-                return try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    startActivity(intent)
-                    true
-                } catch (e: Exception) {
-                    false
-                }
+            SideEffect {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                window.statusBarColor = (if (dark) Color(0xFF0B1413) else BrandTeal).toArgb()
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                progressBar.visibility = View.VISIBLE
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                progressBar.visibility = View.GONE
-                swipeRefresh.isRefreshing = false
-                swipeRefresh.isEnabled = (webView.scrollY <= 0 && !webView.canScrollVertically(-1))
-                errorLayout.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
-                    progressBar.visibility = View.GONE
-                    swipeRefresh.isRefreshing = false
-                    if (!isNetworkAvailable()) {
-                        webView.visibility = View.GONE
-                        errorLayout.visibility = View.VISIBLE
-                    }
-                }
-            }
-        }
-
-        webView.addJavascriptInterface(WebAppInterface(this), "AndroidNative")
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest?) {
-                request?.grant(request.resources)
-            }
-
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progressBar.progress = newProgress
-                if (newProgress >= 100) {
-                    progressBar.visibility = View.GONE
-                    swipeRefresh.isRefreshing = false
-                } else {
-                    progressBar.visibility = View.VISIBLE
-                }
-            }
-
-            // Handle file chooser in web forms
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                fileUploadCallback?.onReceiveValue(null)
-                fileUploadCallback = filePathCallback
-
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
-                }
-                filePickerLauncher.launch(Intent.createChooser(intent, "Select File"))
-                return true
+            LostFoundTheme(darkTheme = dark) {
+                LostFoundRootScreen(
+                    state = state,
+                    vm = vm,
+                    onGoogleSignIn = { launchGoogleCustomTab() }
+                )
             }
         }
     }
 
-    private fun setupSwipeRefresh() {
-        swipeRefresh.setColorSchemeResources(R.color.brand)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
 
-        // Only allow refresh trigger when WebView is at the very top and cannot scroll up further
-        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            webView.canScrollVertically(-1) || webView.scrollY > 0
+    private fun handleIncomingIntent(intent: Intent?) {
+        val data = intent?.data
+        if (data != null && data.scheme == "com.college.lostandfound" && data.host == "auth-callback") {
+            vm.handleOAuthRedirect(data)
         }
-
-        swipeRefresh.setOnRefreshListener {
-            if (isNetworkAvailable()) {
-                webView.reload()
-            } else {
-                swipeRefresh.isRefreshing = false
-                webView.visibility = View.GONE
-                errorLayout.visibility = View.VISIBLE
-            }
+        val targetTab = intent?.getStringExtra("target_tab")
+        if (!targetTab.isNullOrBlank()) {
+            vm.switchTab(targetTab)
         }
     }
 
-    private fun setupBackNavigation() {
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Exit App")
-                        .setMessage("Are you sure you want to exit College Lost & Found?")
-                        .setPositiveButton("Exit") { _, _ ->
-                            isEnabled = false
-                            onBackPressedDispatcher.onBackPressed()
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                }
-            }
-        })
-    }
-
-    private fun loadWebsite() {
-        if (isNetworkAvailable()) {
-            errorLayout.visibility = View.GONE
-            webView.visibility = View.VISIBLE
-            webView.loadUrl(APP_URL)
-        } else {
-            webView.visibility = View.GONE
-            errorLayout.visibility = View.VISIBLE
-        }
-    }
-
-    private fun isNetworkAvailable(): Boolean {
-        val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        webView.saveState(outState)
-    }
-
-    class WebAppInterface(private val activity: MainActivity) {
-        @JavascriptInterface
-        fun postNotification(title: String, message: String) {
-            activity.runOnUiThread {
-                activity.showNativeNotification(title, message)
-            }
-        }
-
-        @JavascriptInterface
-        fun areNotificationsEnabled(): Boolean {
-            return NotificationManagerCompat.from(activity).areNotificationsEnabled()
-        }
-    }
-
-    fun showNativeNotification(title: String, message: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
-        }
-
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
+    private fun launchGoogleCustomTab() {
+        val url = vm.api.buildGoogleOAuthUrl()
+        val customTabs = CustomTabsIntent.Builder()
+            .setShowTitle(true)
             .build()
-
-        try {
-            NotificationManagerCompat.from(this).notify(System.currentTimeMillis().toInt(), notification)
-        } catch (e: SecurityException) {
-            // Permission denied
-        }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Lost & Found Notifications",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Alerts for new lost item reports and item matches"
-                enableVibration(true)
-            }
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            notificationManager?.createNotificationChannel(channel)
-        }
+        customTabs.launchUrl(this, Uri.parse(url))
     }
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    NOTIF_PERMISSION_CODE
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LostFoundRootScreen(
+    state: AppUiState,
+    vm: MainViewModel,
+    onGoogleSignIn: () -> Unit
+) {
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.toastMessage) {
+        state.toastMessage?.let { msg ->
+            snackbar.showSnackbar(msg)
+            vm.clearToast()
+        }
+    }
+
+    var claimingItem by remember { mutableStateOf<FoundItem?>(null) }
+    var handoverClaim by remember { mutableStateOf<ClaimItem?>(null) }
+    var editTarget by remember { mutableStateOf<Pair<UserProfile, Boolean>?>(null) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
+    var showMoreAdminMenu by remember { mutableStateOf(false) }
+
+    val homeTab = if (state.role == UserRole.STUDENT) "browse" else "dash"
+
+    BackHandler(enabled = state.isLoggedIn && !state.needsOnboarding) {
+        when {
+            claimingItem != null -> claimingItem = null
+            handoverClaim != null -> handoverClaim = null
+            editTarget != null -> editTarget = null
+            state.currentTab != homeTab -> vm.switchTab(homeTab)
+            else -> showExitConfirm = true
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        when {
+            state.isLoading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text("Loading Lost & Found...", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            !state.isLoggedIn -> {
+                Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
+                    Box(Modifier.padding(pad).fillMaxSize()) {
+                        LoginScreen(onGoogleSignIn = onGoogleSignIn)
+                    }
+                }
+            }
+            state.needsOnboarding && state.authUser != null -> {
+                Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
+                    Box(Modifier.padding(pad).fillMaxSize()) {
+                        OnboardingScreen(authUser = state.authUser) { n, r, p, y, d ->
+                            vm.completeOnboarding(n, r, p, y, d)
+                        }
+                    }
+                }
+            }
+            else -> {
+                val isStaff = state.role != UserRole.STUDENT
+                val isManager = state.role == UserRole.MANAGER
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbar) },
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Lost & Found", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                                    if (isStaff) {
+                                        StatusPill(
+                                            if (isManager) "Manager" else "Admin",
+                                            MaterialTheme.colorScheme.primaryContainer,
+                                            MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { vm.refreshNow(silent = false) }) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                                }
+                                IconButton(onClick = { vm.toggleTheme() }) {
+                                    Icon(
+                                        if (state.isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = "Toggle theme"
+                                    )
+                                }
+                                if (isStaff) {
+                                    Box {
+                                        IconButton(onClick = { showMoreAdminMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "More tools")
+                                        }
+                                        DropdownMenu(expanded = showMoreAdminMenu, onDismissRequest = { showMoreAdminMenu = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Add Found Item") },
+                                                leadingIcon = { Icon(Icons.Default.AddCircleOutline, null) },
+                                                onClick = { showMoreAdminMenu = false; vm.switchTab("add") }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Reports, CSV & Settings") },
+                                                leadingIcon = { Icon(Icons.Default.BarChart, null) },
+                                                onClick = { showMoreAdminMenu = false; vm.switchTab("reports") }
+                                            )
+                                            if (isManager) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Manage Staff") },
+                                                    leadingIcon = { Icon(Icons.Default.AdminPanelSettings, null) },
+                                                    onClick = { showMoreAdminMenu = false; vm.switchTab("admins") }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("My Profile") },
+                                                leadingIcon = { Icon(Icons.Default.Person, null) },
+                                                onClick = { showMoreAdminMenu = false; vm.switchTab("profile") }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Sign Out", color = BadRed) },
+                                                leadingIcon = { Icon(Icons.Default.Logout, null, tint = BadRed) },
+                                                onClick = { showMoreAdminMenu = false; showSignOutConfirm = true }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    IconButton(onClick = { showSignOutConfirm = true }) {
+                                        Icon(Icons.Default.Logout, contentDescription = "Sign out")
+                                    }
+                                }
+                            }
+                        )
+                    },
+                    bottomBar = {
+                        NavigationBar {
+                            if (!isStaff) {
+                                val openLost = state.myLostReports.filter { it.status != "resolved" }
+                                val unclaimed = state.publicItems.filter { it.status == "unclaimed" }
+                                val matchBadge = remember(openLost, unclaimed) { CampusMatcher.findMatches(openLost, unclaimed).size }
+                                val readyBadge = state.claims.count { it.studentId == state.authUser?.uid && it.status == "ready" }
+
+                                NavTabItem("browse", "Browse", Icons.Default.Search, state.currentTab, 0) { vm.switchTab(it) }
+                                NavTabItem("matches", "Matches", Icons.Default.AutoAwesome, state.currentTab, matchBadge) { vm.switchTab(it) }
+                                NavTabItem("lostrep", "Report", Icons.Default.AddLocationAlt, state.currentTab, 0) { vm.switchTab(it) }
+                                NavTabItem("myclaims", "Claims", Icons.Default.VerifiedUser, state.currentTab, readyBadge) { vm.switchTab(it) }
+                                NavTabItem("profile", "Profile", Icons.Default.Person, state.currentTab, 0) { vm.switchTab(it) }
+                            } else {
+                                val pendingClaims = state.claims.count { it.status == "requested" }
+                                val openLost = state.lostReports.filter { it.status != "resolved" }
+                                val unclaimed = state.privItems.filter { it.status == "unclaimed" }
+                                val matchBadge = remember(openLost, unclaimed) { CampusMatcher.findMatches(openLost, unclaimed).size }
+
+                                NavTabItem("dash", "Dash", Icons.Default.Home, state.currentTab, 0) { vm.switchTab(it) }
+                                NavTabItem("claims", "Claims", Icons.Default.FactCheck, state.currentTab, pendingClaims) { vm.switchTab(it) }
+                                NavTabItem("matches", "Matches", Icons.Default.AutoAwesome, state.currentTab, matchBadge) { vm.switchTab(it) }
+                                NavTabItem("students", "Students", Icons.Default.Group, state.currentTab, 0) { vm.switchTab(it) }
+                                NavTabItem("profile", "Profile", Icons.Default.Person, state.currentTab, 0) { vm.switchTab(it) }
+                            }
+                        }
+                    }
+                ) { pad ->
+                    Box(modifier = Modifier.padding(pad).fillMaxSize()) {
+                        if (!isStaff) {
+                            when (state.currentTab) {
+                                "browse" -> BrowseFoundTab(state, vm) { claimingItem = it }
+                                "matches" -> StudentMatchesTab(state, vm) { claimingItem = it }
+                                "lostrep" -> ReportLostTab(vm)
+                                "myclaims" -> MyClaimsTab(state, vm)
+                                "profile" -> ProfileTab(state, vm) {
+                                    state.profile?.let { p -> editTarget = Pair(p, true) }
+                                }
+                                else -> BrowseFoundTab(state, vm) { claimingItem = it }
+                            }
+                        } else {
+                            when (state.currentTab) {
+                                "dash" -> AdminDashboardTab(state, vm)
+                                "add" -> AddFoundItemTab(state, vm)
+                                "claims" -> AdminClaimsTab(state, vm) { handoverClaim = it }
+                                "matches" -> AdminMatchesTab(state)
+                                "students" -> StudentsDirectoryTab(state, vm) { stu -> editTarget = Pair(stu, false) }
+                                "admins" -> AdminsManageTab(state, vm)
+                                "reports" -> AdminToolsTab(state, vm)
+                                "profile" -> ProfileTab(state, vm) {
+                                    state.profile?.let { p -> editTarget = Pair(p, true) }
+                                }
+                                else -> AdminDashboardTab(state, vm)
+                            }
+                        }
+
+                        // Real-time in-app notification banner overlay
+                        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                            InAppBannerOverlay(
+                                banner = state.activeBanner,
+                                onTap = { b ->
+                                    b.targetTab?.let { vm.switchTab(it) }
+                                    vm.dismissBanner()
+                                },
+                                onDismiss = { vm.dismissBanner() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    claimingItem?.let { item ->
+        ClaimItemDialog(
+            item = item,
+            onTypingStarted = { vm.sendClaimTypingNotification(item.desc) },
+            onSubmit = { a1, a2 ->
+                vm.submitClaim(item, a1, a2)
+                claimingItem = null
+            },
+            onDismiss = { claimingItem = null }
+        )
+    }
+
+    handoverClaim?.let { claim ->
+        val freshClaim = state.claims.firstOrNull { it.id == claim.id } ?: claim
+        val claimant = state.profiles.firstOrNull { it.uid == freshClaim.studentId }
+        HandoverVerifyDialog(
+            claim = freshClaim,
+            claimant = claimant,
+            state = state,
+            vm = vm,
+            onDismiss = { handoverClaim = null }
+        )
+    }
+
+    editTarget?.let { (target, isSelf) ->
+        EditProfileDialog(
+            target = target,
+            isSelf = isSelf,
+            state = state,
+            vm = vm,
+            onDismiss = { editTarget = null }
+        )
+    }
+
+    if (showSignOutConfirm) {
+        CloseableDialog(
+            title = "Confirm Log Out",
+            subtitle = "You will return to the Google Sign-In screen.",
+            onDismiss = { showSignOutConfirm = false }
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showSignOutConfirm = false }) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        vm.signOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BadRed)
+                ) { Text("Log Out") }
+            }
+        }
+    }
+
+    if (showExitConfirm) {
+        val activity = LocalContext.current as? Activity
+        CloseableDialog(
+            title = "Exit App",
+            subtitle = "Are you sure you want to close College Lost & Found?",
+            onDismiss = { showExitConfirm = false }
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showExitConfirm = false }) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    showExitConfirm = false
+                    activity?.finish()
+                }) { Text("Exit") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.NavTabItem(
+    key: String,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    current: String,
+    badgeCount: Int,
+    onSelect: (String) -> Unit
+) {
+    NavigationBarItem(
+        selected = current == key,
+        onClick = { onSelect(key) },
+        icon = {
+            BadgedBox(
+                badge = {
+                    if (badgeCount > 0) {
+                        Badge(containerColor = HotCoral, contentColor = Color.White) {
+                            Text("$badgeCount", fontSize = 10.sp)
+                        }
+                    }
+                }
+            ) {
+                Icon(icon, contentDescription = label)
+            }
+        },
+        label = { Text(label, fontSize = 10.5.sp, maxLines = 1) }
+    )
+}
+
+@Composable
+fun ClaimItemDialog(
+    item: FoundItem,
+    onTypingStarted: () -> Unit,
+    onSubmit: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var a1 by remember { mutableStateOf("") }
+    var a2 by remember { mutableStateOf("") }
+    var notified by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf("") }
+
+    fun handleTyping(newVal: String) {
+        if (!notified && newVal.trim().isNotEmpty()) {
+            notified = true
+            onTypingStarted()
+        }
+    }
+
+    CloseableDialog(
+        title = "Claim: ${item.desc}",
+        subtitle = "Answer so staff can verify you are the true owner.",
+        onDismiss = onDismiss
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = a1,
+                onValueChange = {
+                    a1 = it
+                    handleTyping(it)
+                },
+                label = { Text(item.q1.ifBlank { "Describe a secret detail of this item" }) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (item.q2.isNotBlank()) {
+                OutlinedTextField(
+                    value = a2,
+                    onValueChange = {
+                        a2 = it
+                        handleTyping(it)
+                    },
+                    label = { Text(item.q2) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
+            }
+            if (err.isNotBlank()) Text(err, color = BadRed, fontSize = 12.sp)
+            Button(
+                onClick = {
+                    if (a1.isBlank() || (item.q2.isNotBlank() && a2.isBlank())) {
+                        err = "Please answer all verification questions."
+                    } else {
+                        onSubmit(a1, a2)
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Text("Send claim request", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun HandoverVerifyDialog(
+    claim: ClaimItem,
+    claimant: UserProfile?,
+    state: AppUiState,
+    vm: MainViewModel,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val nowMs = System.currentTimeMillis()
+    val isLocked = claim.lockedUntil > nowMs
+    val lockMins = if (isLocked) maxOf(1L, (claim.lockedUntil - nowMs + 59_999L) / 60_000L) else 0L
+
+    var staffName by remember { mutableStateOf(state.adminName) }
+    var otpInput by remember { mutableStateOf("") }
+    var idChecked by remember { mutableStateOf(false) }
+    var errMsg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    CloseableDialog(
+        title = "Record handover",
+        subtitle = "Verify student face, College ID card & 6-digit handover OTP.",
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Prominent student photo identity verification card
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AvatarCircle(
+                        name = claimant?.name ?: "Student",
+                        photoDataUri = claimant?.photo,
+                        size = 64.dp
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(claimant?.name ?: "Student", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "${claimant?.roll ?: "No roll"}${claimant?.dept?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}${claimant?.year?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!claimant?.photo.isNullOrBlank()) {
+                            StatusPill("Verified profile photo", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
+                        } else {
+                            Text("No profile photo uploaded", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            if (isLocked) {
+                Surface(color = Color(0xFFFEE2E2), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Claim is Locked: 3 failed OTP attempts were entered. Blocked for $lockMins more minute(s).",
+                            color = BadRed,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp
+                        )
+                        if (state.role == UserRole.MANAGER) {
+                            Button(
+                                onClick = { vm.resetClaimLockout(claim) },
+                                colors = ButtonDefaults.buttonColors(containerColor = BadRed),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Reset lockout (Manager override)", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = staffName,
+                onValueChange = { staffName = it },
+                label = { Text("Released by") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = otpInput,
+                onValueChange = { v -> otpInput = v.filter { it.isDigit() }.take(6) },
+                enabled = !isLocked && !busy,
+                label = { Text("Student 6-digit Handover OTP") },
+                placeholder = { Text("582914") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 6.sp,
+                    textAlign = TextAlign.Center
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (claim.failedAttempts > 0) {
+                Text("Failed attempts: ${claim.failedAttempts}/3", color = BadRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = idChecked, onCheckedChange = { idChecked = it }, enabled = !isLocked)
+                Text("College ID card & face checked against student", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+
+            if (errMsg.isNotBlank()) {
+                Text(errMsg, color = BadRed, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Button(
+                onClick = {
+                    if (!idChecked) {
+                        errMsg = "Please confirm College ID card verification."
+                        return@Button
+                    }
+                    busy = true
+                    errMsg = ""
+                    scope.launch {
+                        val (ok, msg) = vm.verifyAndCompleteHandover(claim, otpInput, staffName)
+                        busy = false
+                        if (ok) {
+                            onDismiss()
+                        } else {
+                            errMsg = msg
+                        }
+                    }
+                },
+                enabled = !isLocked && !busy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(if (busy) "Verifying..." else "Confirm handover", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun EditProfileDialog(
+    target: UserProfile,
+    isSelf: Boolean,
+    state: AppUiState,
+    vm: MainViewModel,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isManager = state.role == UserRole.MANAGER
+    val isStaff = state.role != UserRole.STUDENT
+
+    val canEditName = if (isSelf) isStaff else isStaff
+    val canEditRoll = if (isSelf) isManager else isStaff
+    val canEditDept = isStaff
+    val canEditEmail = isManager
+    val canEditPhoto = isManager
+    val canEditYear = !(isSelf && isStaff)
+
+    var name by remember { mutableStateOf(target.name) }
+    var roll by remember { mutableStateOf(target.roll) }
+    var dept by remember { mutableStateOf(target.dept) }
+    var phone by remember { mutableStateOf(target.phone) }
+    var email by remember { mutableStateOf(target.email) }
+    var year by remember { mutableStateOf(target.year) }
+    var photo by remember { mutableStateOf(target.photo) }
+    var photoErr by remember { mutableStateOf("") }
+    var processingPhoto by remember { mutableStateOf(false) }
+
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun processImageUri(uri: Uri) {
+        processingPhoto = true
+        photoErr = ""
+        scope.launch {
+            try {
+                val compressed = withContext(Dispatchers.IO) {
+                    MediaUtils.compressUriToProfilePhotoBase64(ctx, uri)
+                }
+                photo = compressed
+            } catch (e: Exception) {
+                photoErr = e.message ?: "Could not process image."
+            } finally {
+                processingPhoto = false
+            }
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) processImageUri(uri)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val cap = pendingCameraUri
+        if (ok && cap != null) processImageUri(cap)
+    }
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val uri = MediaUtils.createCameraTempUri(ctx)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            photoErr = "Camera permission is needed to take a photo."
+        }
+    }
+
+    val title = when {
+        isSelf && isManager -> "Edit manager profile"
+        isSelf && isStaff -> "Edit staff profile"
+        isSelf -> "Edit your profile"
+        else -> "Edit student details"
+    }
+
+    CloseableDialog(
+        title = title,
+        subtitle = if (canEditPhoto) "Manager controls: update details and profile photo." else "Verified fields and photo are locked to Manager.",
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Profile Photo Card (Manager editable via Gallery OR Camera, with Remove button)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AvatarCircle(name = name, photoDataUri = photo, size = 60.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (canEditPhoto) "Profile photo (Manager Editable)" else "Profile photo (Locked · Manager only)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        if (canEditPhoto) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { galleryLauncher.launch("image/*") },
+                                    enabled = !processingPhoto,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (photo.isNotBlank()) "Gallery" else "Add Photo", fontSize = 11.5.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                            val uri = MediaUtils.createCameraTempUri(ctx)
+                                            pendingCameraUri = uri
+                                            cameraLauncher.launch(uri)
+                                        } else {
+                                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    enabled = !processingPhoto,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Camera", fontSize = 11.5.sp)
+                                }
+                                if (photo.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { photo = "" },
+                                        enabled = !processingPhoto,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Remove", color = BadRed, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("Only the manager can add, edit, or remove photos.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            if (photoErr.isNotBlank()) Text(photoErr, color = BadRed, fontSize = 12.sp)
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                enabled = canEditName,
+                readOnly = !canEditName,
+                label = { Text(if (canEditName) "Full name" else "Full name (Locked)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = roll,
+                onValueChange = { roll = it },
+                enabled = canEditRoll,
+                readOnly = !canEditRoll,
+                label = { Text(if (canEditRoll) "Roll / Title" else "Roll / Title (Locked)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it },
+                label = { Text("Contact phone") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                enabled = canEditEmail,
+                readOnly = !canEditEmail,
+                label = { Text(if (canEditEmail) "Gmail address (Manager Editable)" else "Gmail address (Locked · Manager only)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (canEditYear) {
+                DropdownField("Year of study", year.ifBlank { "Select" }, AppConstants.YEARS, { year = it })
+            }
+            OutlinedTextField(
+                value = dept,
+                onValueChange = { dept = it },
+                enabled = canEditDept,
+                readOnly = !canEditDept,
+                label = { Text(if (canEditDept) "Department" else "Department (Locked)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    vm.saveEditedProfile(target, isSelf, name, roll, dept, phone, email, year, photo)
+                    onDismiss()
+                },
+                enabled = !processingPhoto,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(if (processingPhoto) "Processing photo..." else "Save changes", fontWeight = FontWeight.Bold)
             }
         }
     }

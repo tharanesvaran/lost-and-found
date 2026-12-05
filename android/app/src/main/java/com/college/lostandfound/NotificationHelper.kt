@@ -1,0 +1,90 @@
+package com.college.lostandfound
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+
+class NotificationHelper(private val context: Context) {
+
+    companion object {
+        const val CHANNEL_ID = "lost_and_found_channel"
+        private const val PREF_FILE = "lf_native_prefs"
+        private const val KEY_NOTIFS = "lf_notifs_enabled"
+        private const val KEY_DARK = "lf_dark_theme"
+    }
+
+    private val prefs = context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+
+    fun isEnabled(): Boolean = prefs.getBoolean(KEY_NOTIFS, true)
+
+    fun setEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFS, enabled).apply()
+    }
+
+    fun isDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK, false)
+
+    fun setDarkTheme(dark: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK, dark).apply()
+    }
+
+    fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Lost & Found Notifications",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts for lost/found reports, matches, OTP handovers, and claim updates"
+                enableVibration(true)
+            }
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(channel)
+        }
+    }
+
+    fun showSystemNotification(title: String, message: String, targetTab: String? = null) {
+        if (!isEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (targetTab != null) putExtra("target_tab", targetTab)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF0B9A89.toInt())
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(soundUri)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        try {
+            NotificationManagerCompat.from(context)
+                .notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notif)
+        } catch (_: SecurityException) {
+        }
+    }
+}

@@ -635,6 +635,16 @@ async function autoRoute(){
   }
 }
 async function boot(){
+  /* Native Android Chrome Custom Tab OAuth bridge: returns tokens back to com.college.lostandfound://auth-callback */
+  try{
+    const qs=new URLSearchParams(location.search);
+    if(qs.get('app_auth')==='1'&&(location.hash.includes('access_token=')||qs.get('code')||qs.get('error_description'))){
+      const target='com.college.lostandfound://auth-callback'+(location.search||'')+(location.hash||'');
+      $('#app').innerHTML=`<div class="login" style="grid-template-columns:minmax(0,460px);justify-content:center"><div class="logincard" style="text-align:center"><h3>Returning to Lost &amp; Found App...</h3><p class="hint" style="margin:10px 0 18px">Google sign-in verified. Tap below if the Android app does not open automatically.</p><a class="btn" href="${esc(target)}" style="width:100%;justify-content:center;text-decoration:none">Open Android App</a></div></div>`;
+      location.replace(target);
+      return;
+    }
+  }catch(e){}
   {const t=store.get('lf_theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}
   const cfg=window.SUPABASE_CONFIG;
   const configured=!!(cfg&&cfg.url&&cfg.anonKey&&!/^(PASTE|YOUR)/i.test(cfg.url)&&!/^(PASTE|YOUR)/i.test(cfg.anonKey));
