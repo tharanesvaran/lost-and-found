@@ -80,6 +80,14 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        val s = vm.ui.value
+        if (s.isLoggedIn && !s.needsOnboarding && s.notifsEnabled) {
+            SupabaseSyncWorker.scheduleQuickCatchup(this)
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data
         if (data != null && data.scheme == "com.college.lostandfound" && data.host == "auth-callback") {

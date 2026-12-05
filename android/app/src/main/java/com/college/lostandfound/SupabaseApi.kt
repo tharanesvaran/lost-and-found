@@ -67,6 +67,20 @@ class SupabaseApi(private val context: Context) {
 
     fun clearSession() = saveSession(null)
 
+    fun saveRoleState(role: UserRole, profileReady: Boolean) {
+        prefs.edit()
+            .putString("role", role.name)
+            .putBoolean("profile_ready", profileReady)
+            .apply()
+    }
+
+    fun getSavedRole(): UserRole {
+        val raw = prefs.getString("role", null) ?: return UserRole.STUDENT
+        return try { UserRole.valueOf(raw) } catch (_: Exception) { UserRole.STUDENT }
+    }
+
+    fun isProfileReady(): Boolean = prefs.getBoolean("profile_ready", false)
+
     private fun parseQueryOrFragment(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
         val map = LinkedHashMap<String, String>()

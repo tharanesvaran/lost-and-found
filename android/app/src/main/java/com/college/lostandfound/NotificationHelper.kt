@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 class NotificationHelper(private val context: Context) {
 
@@ -19,6 +20,7 @@ class NotificationHelper(private val context: Context) {
         private const val PREF_FILE = "lf_native_prefs"
         private const val KEY_NOTIFS = "lf_notifs_enabled"
         private const val KEY_DARK = "lf_dark_theme"
+        private val notifIdSeq = AtomicInteger(1000)
     }
 
     private val prefs = context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -63,9 +65,10 @@ class NotificationHelper(private val context: Context) {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (targetTab != null) putExtra("target_tab", targetTab)
         }
+        val notifId = notifIdSeq.incrementAndGet()
         val pending = PendingIntent.getActivity(
             context,
-            (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -82,8 +85,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(pending)
             .build()
         try {
-            NotificationManagerCompat.from(context)
-                .notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notif)
+            NotificationManagerCompat.from(context).notify(notifId, notif)
         } catch (_: SecurityException) {
         }
     }

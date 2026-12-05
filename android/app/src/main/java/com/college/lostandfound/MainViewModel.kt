@@ -54,6 +54,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val api = SupabaseApi(app)
     val notifications = NotificationHelper(app)
+    private val notifStore = NotifTrackerStore(app)
 
     private val _ui = MutableStateFlow(
         AppUiState(
@@ -64,19 +65,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<AppUiState> = _ui.asStateFlow()
 
     private var syncJob: Job? = null
-
-    // Notification deduplication trackers
-    private var studentItemsInit = false
-    private val seenStudentItemIds = HashSet<String>()
-    private var studentMatchesInit = false
-    private val seenStudentMatchPairs = HashSet<String>()
-    private var adminLostInit = false
-    private val seenAdminLostIds = HashSet<String>()
-    private var adminMatchesInit = false
-    private val seenAdminMatchPairs = HashSet<String>()
-    private var claimStatusInit = false
-    private val seenClaimStatuses = HashMap<String, String>()
-    private val seenClaimLockouts = HashSet<String>()
 
     init {
         notifications.createChannel()
@@ -172,12 +160,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val existingProfile = try {
-            api.getDoc("data/users/${user.uid}", "profile")?.let { parseProfile(it.id, it.data, user.uid) }
+            api.getDoc("data/users/${user.uid}", "profile")?.let { SupabaseParsers.parseProfile(it.id, it.data, user.uid) }
         } catch (_: Exception) {
             null
         }
 
         if (role == UserRole.STUDENT && existingProfile == null) {
+            api.saveRoleState(role, profileReady = false)
             _ui.update {
                 it.copy(
                     isLoading = false,
@@ -214,7 +203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        resetNotifTrackers()
+        api.saveRoleState(role, profileReady = true)
         val defaultTab = if (role == UserRole.STUDENT) "browse" else "dash"
         _ui.update {
             it.copy(
@@ -228,6 +217,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 currentTab = defaultTab,
                 notifsEnabled = notifications.isEnabled()
             )
+        }
+        if (notifications.isEnabled()) {
+            SupabaseSyncWorker.schedulePeriodic(getApplication())
         }
         startSyncLoop()
     }
@@ -252,14 +244,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 api.setDoc("data/users/${user.uid}", "profile", pJson)
                 api.setDoc("profiles", user.uid, pJson)
 
-                val prof = parseProfile("profile", pJson, user.uid)
-                resetNotifTrackers()
+                val prof = SupabaseParsers.parseProfile("profile", pJson, user.uid)
+                api.saveRoleState(UserRole.STUDENT, profileReady = true)
                 _ui.update {
                     it.copy(
                         needsOnboarding = false,
                         profile = prof,
                         currentTab = "browse"
                     )
+                }
+                if (notifications.isEnabled()) {
+                    SupabaseSyncWorker.schedulePeriodic(getApplication())
                 }
                 showToast("Welcome! Profile saved.")
                 startSyncLoop()
@@ -272,7 +267,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun signOut() {
         syncJob?.cancel()
         syncJob = null
-        resetNotifTrackers()
+        val uid = _ui.value.authUser?.uid ?: api.session?.uid
+        if (!uid.isNullOrBlank()) notifStore.clearUser(uid)
+        SupabaseSyncWorker.cancelAll(getApplication())
+        api.saveRoleState(UserRole.STUDENT, profileReady = false)
         viewModelScope.launch {
             api.signOutRemote()
             _ui.value = AppUiState(
@@ -283,20 +281,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 toastMessage = "Signed out successfully"
             )
         }
-    }
-
-    private fun resetNotifTrackers() {
-        studentItemsInit = false
-        seenStudentItemIds.clear()
-        studentMatchesInit = false
-        seenStudentMatchPairs.clear()
-        adminLostInit = false
-        seenAdminLostIds.clear()
-        adminMatchesInit = false
-        seenAdminMatchPairs.clear()
-        claimStatusInit = false
-        seenClaimStatuses.clear()
-        seenClaimLockouts.clear()
     }
 
     private fun startSyncLoop() {
@@ -321,24 +305,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val holdDays = settingsDoc?.data?.optInt("holdDays", 45) ?: 45
 
                 val itemsDocs = api.getCollection("items")
-                val pubItems = itemsDocs.map { parseFoundItem(it.id, it.data) }.sortedByDescending { it.foundAt }
+                val pubItems = itemsDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }.sortedByDescending { it.foundAt }
 
                 val claimsDocs = if (state.role == UserRole.STUDENT) {
                     api.getCollection("claims", "studentId", user.uid)
                 } else {
                     api.getCollection("claims")
                 }
-                val claimsList = claimsDocs.map { parseClaim(it.id, it.data) }.sortedByDescending { it.ts }
+                val claimsList = claimsDocs.map { SupabaseParsers.parseClaim(it.id, it.data) }.sortedByDescending { it.ts }
 
                 val myReturnDoc = try { api.getDoc("returns", user.uid) } catch (_: Exception) { null }
-                val returnsList = parseReturnEntries(myReturnDoc?.data)
+                val returnsList = SupabaseParsers.parseReturnEntries(myReturnDoc?.data)
 
                 if (state.role == UserRole.STUDENT) {
                     val userDocs = api.getCollection("data/users/${user.uid}")
                     val profDoc = userDocs.firstOrNull { it.id == "profile" }
-                    val updatedProfile = profDoc?.let { parseProfile(it.id, it.data, user.uid) } ?: state.profile
+                    val updatedProfile = profDoc?.let { SupabaseParsers.parseProfile(it.id, it.data, user.uid) } ?: state.profile
                     val myLost = userDocs.filter { it.id != "profile" && it.data.optString("kind") == "lost" }
-                        .map { parseLostReport(it.id, it.data, user.uid) }
+                        .map { SupabaseParsers.parseLostReport(it.id, it.data, user.uid) }
                         .sortedByDescending { it.ts }
 
                     _ui.update {
@@ -352,20 +336,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             myReturns = returnsList
                         )
                     }
-                    evaluateStudentNotifications(pubItems, myLost, claimsList, user.uid)
+                    val alerts = NotifEvaluator.evaluateStudent(notifStore, user.uid, pubItems, myLost, claimsList)
+                    dispatchPendingNotifications(alerts)
                 } else {
                     val privDocs = api.getCollection("itemPrivate")
-                    val privItems = privDocs.map { parseFoundItem(it.id, it.data) }.sortedByDescending { it.foundAt }
+                    val privItems = privDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }.sortedByDescending { it.foundAt }
                     val ansDocs = api.getCollection("claimAnswers")
-                    val answersMap = parseAllAnswers(ansDocs)
+                    val answersMap = SupabaseParsers.parseAllAnswers(ansDocs)
                     val lostDocs = api.getCollection("lost")
-                    val allLost = extractLostReports(lostDocs)
+                    val allLost = SupabaseParsers.extractLostReports(lostDocs)
                     val profDocs = api.getCollection("profiles")
-                    val profilesList = profDocs.map { parseProfile(it.id, it.data, it.id) }
+                    val profilesList = profDocs.map { SupabaseParsers.parseProfile(it.id, it.data, it.id) }
                     val handoverDocs = api.getCollection("handovers")
-                    val handoversList = handoverDocs.map { parseHandover(it.id, it.data) }.sortedByDescending { it.at }
+                    val handoversList = handoverDocs.map { SupabaseParsers.parseHandover(it.id, it.data) }.sortedByDescending { it.at }
                     val allowDocs = api.getCollection("adminAllowlist")
-                    val allowList = parseAllowlist(allowDocs)
+                    val allowList = SupabaseParsers.parseAllowlist(allowDocs)
 
                     _ui.update {
                         it.copy(
@@ -383,7 +368,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     sweepExpiredItems(privItems)
-                    evaluateAdminNotifications(allLost, privItems, claimsList, profilesList)
+                    val alerts = NotifEvaluator.evaluateAdmin(notifStore, user.uid, allLost, privItems, claimsList, profilesList)
+                    dispatchPendingNotifications(alerts)
                 }
             } catch (e: Exception) {
                 _ui.update { it.copy(isSyncing = false) }
@@ -446,167 +432,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         showToast("Test alert sent!")
     }
 
-    private fun evaluateStudentNotifications(
-        items: List<FoundItem>,
-        myLost: List<LostReport>,
-        claims: List<ClaimItem>,
-        uid: String
-    ) {
-        // 1. Admin posted a new public found item
-        val unclaimed = items.filter { it.status == "unclaimed" }
-        if (!studentItemsInit) {
-            unclaimed.forEach { seenStudentItemIds.add(it.id) }
-            studentItemsInit = true
-        } else {
-            val added = unclaimed.filter { seenStudentItemIds.add(it.id) }
-            if (added.isNotEmpty()) {
-                val latest = added.last()
-                val msg = if (added.size == 1) {
-                    "${latest.cat}: \"${latest.desc}\" found at ${latest.loc}"
-                } else {
-                    "${added.size} new found items logged by staff (latest: ${latest.desc})"
-                }
-                triggerAppNotification("New Found Item Posted!", msg, isAlert = true, targetTab = "browse")
-            }
-        }
-
-        // 2. Match occurred for student's open lost reports
-        val openLost = myLost.filter { it.status != "resolved" }
-        val matches = CampusMatcher.findMatches(openLost, unclaimed)
-        if (!studentMatchesInit) {
-            matches.forEach { g -> g.candidates.forEach { c -> seenStudentMatchPairs.add("${g.lost.id}_${c.item.id}") } }
-            studentMatchesInit = true
-        } else {
-            var newMatchTxt = ""
-            matches.forEach { g ->
-                g.candidates.forEach { c ->
-                    if (seenStudentMatchPairs.add("${g.lost.id}_${c.item.id}")) {
-                        newMatchTxt = "${c.percent}% match found for your lost ${g.lost.desc}: \"${c.item.desc}\""
-                    }
-                }
-            }
-            if (newMatchTxt.isNotBlank()) {
-                triggerAppNotification("Match Found for Your Lost Item!", newMatchTxt, isAlert = false, targetTab = "matches")
-            }
-        }
-
-        // 3. Every claim status transition & lockout alert
-        evaluateClaimStatusNotifications(claims, isStaff = false, profiles = emptyList(), myUid = uid)
-        val nowMs = System.currentTimeMillis()
-        claims.filter { it.studentId == uid }.forEach { c ->
-            if (c.lockedUntil > nowMs && seenClaimLockouts.add("${c.id}_${c.lockedUntil}")) {
-                val mins = maxOf(1L, (c.lockedUntil - nowMs + 59_999L) / 60_000L)
-                triggerAppNotification(
-                    "Security Alert: Handover Locked",
-                    "3 incorrect handover codes were entered for \"${c.itemDesc}\". Locked for $mins minute(s).",
-                    isAlert = true,
-                    targetTab = "myclaims"
-                )
-            }
-        }
-    }
-
-    private fun evaluateAdminNotifications(
-        lostList: List<LostReport>,
-        privItems: List<FoundItem>,
-        claims: List<ClaimItem>,
-        profiles: List<UserProfile>
-    ) {
-        // 1. Student reported a lost item
-        val openLost = lostList.filter { it.status != "resolved" }
-        if (!adminLostInit) {
-            openLost.forEach { seenAdminLostIds.add(it.id) }
-            adminLostInit = true
-        } else {
-            openLost.forEach { l ->
-                if (seenAdminLostIds.add(l.id)) {
-                    triggerAppNotification(
-                        "New Lost Item Reported!",
-                        "${l.name.ifBlank { "Student" }} reported lost: ${l.desc} at ${l.zone}",
-                        isAlert = true,
-                        targetTab = "dash"
-                    )
-                }
-            }
-        }
-
-        // 2. Match occurred (admin notification)
-        val unclaimed = privItems.filter { it.status == "unclaimed" }
-        val matches = CampusMatcher.findMatches(openLost, unclaimed)
-        if (!adminMatchesInit) {
-            matches.forEach { g -> g.candidates.forEach { c -> seenAdminMatchPairs.add("${g.lost.id}_${c.item.id}") } }
-            adminMatchesInit = true
-        } else {
-            val fresh = ArrayList<Pair<LostReport, MatchCandidate>>()
-            matches.forEach { g ->
-                g.candidates.forEach { c ->
-                    if (seenAdminMatchPairs.add("${g.lost.id}_${c.item.id}")) {
-                        fresh.add(Pair(g.lost, c))
-                    }
-                }
-            }
-            if (fresh.isNotEmpty()) {
-                val (l, mc) = fresh.first()
-                val msg = if (fresh.size == 1) {
-                    "${mc.percent}% match: \"${l.desc}\" (${l.name.ifBlank { "Student" }}) ↔ \"${mc.item.desc}\""
-                } else {
-                    "${fresh.size} new high-accuracy matches detected (e.g. ${mc.percent}% match for \"${l.desc}\")"
-                }
-                triggerAppNotification("New Match Detected!", msg, isAlert = false, targetTab = "matches")
-            }
-        }
-
-        // 3. Claim submissions & status changes
-        evaluateClaimStatusNotifications(claims, isStaff = true, profiles = profiles, myUid = "")
-    }
-
-    private fun notifyStudentClaimStatus(c: ClaimItem) {
-        when (c.status) {
-            "approved" -> triggerAppNotification("Claim Approved!", "Staff approved your claim for \"${c.itemDesc}\".", isAlert = false, targetTab = "myclaims")
-            "ready" -> {
-                val codePart = c.handoverCode?.takeIf { it.length == 6 }?.let { " (Code: ${it.substring(0, 3)} ${it.substring(3)})" } ?: ""
-                triggerAppNotification("Ready for Pickup!", "\"${c.itemDesc}\" is ready at the admin office$codePart. Bring your College ID.", isAlert = false, targetTab = "myclaims")
-            }
-            "collected" -> triggerAppNotification("Item Collected!", "Handover completed for \"${c.itemDesc}\". Glad you got it back!", isAlert = false, targetTab = "myclaims")
-            "rejected" -> triggerAppNotification("Claim Not Approved", "Verification answers for \"${c.itemDesc}\" did not match.", isAlert = true, targetTab = "myclaims")
-            else -> triggerAppNotification("Claim Status Updated", "\"${c.itemDesc}\" status changed to ${c.status}.", isAlert = true, targetTab = "myclaims")
-        }
-    }
-
-    private fun evaluateClaimStatusNotifications(
-        claims: List<ClaimItem>,
-        isStaff: Boolean,
-        profiles: List<UserProfile>,
-        myUid: String
-    ) {
-        val list = if (isStaff) claims else claims.filter { it.studentId == myUid }
-        if (!claimStatusInit) {
-            list.forEach { seenClaimStatuses[it.id] = it.status }
-            claimStatusInit = true
-            return
-        }
-        for (c in list) {
-            val prev = seenClaimStatuses[c.id]
-            val claimantName = profiles.firstOrNull { it.uid == c.studentId }?.name?.ifBlank { "Student" } ?: "Student"
-            if (prev == null) {
-                seenClaimStatuses[c.id] = c.status
-                if (isStaff) {
-                    if (c.status == "requested") {
-                        triggerAppNotification("New Claim Submitted!", "$claimantName claimed \"${c.itemDesc}\"", isAlert = true, targetTab = "claims")
-                    }
-                } else {
-                    if (c.status == "requested") {
-                        triggerAppNotification("Claim Submitted!", "Your claim for \"${c.itemDesc}\" was sent for staff review.", isAlert = false, targetTab = "myclaims")
-                    } else {
-                        notifyStudentClaimStatus(c)
-                    }
-                }
-            } else if (prev != c.status) {
-                seenClaimStatuses[c.id] = c.status
-                if (!isStaff) {
-                    notifyStudentClaimStatus(c)
-                }
-            }
+    private fun dispatchPendingNotifications(alerts: List<PendingAppNotification>) {
+        for (n in alerts) {
+            triggerAppNotification(n.title, n.body, isAlert = n.isAlert, targetTab = n.targetTab)
         }
     }
 
@@ -614,6 +442,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleNotifsEnabled(enabled: Boolean) {
         notifications.setEnabled(enabled)
+        if (enabled && _ui.value.isLoggedIn && !_ui.value.needsOnboarding) {
+            SupabaseSyncWorker.schedulePeriodic(getApplication())
+        } else if (!enabled) {
+            SupabaseSyncWorker.cancelAll(getApplication())
+        }
         _ui.update {
             it.copy(
                 notifsEnabled = enabled,
@@ -788,7 +621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 api.setDoc("profiles", uid, updated)
                 api.setDoc("data/users/$uid", "profile", updated)
                 if (state.authUser?.uid == uid) {
-                    val newProf = parseProfile(uid, updated, uid)
+                    val newProf = SupabaseParsers.parseProfile(uid, updated, uid)
                     _ui.update { it.copy(profile = newProf, adminName = newProf.name.ifBlank { it.adminName }) }
                 }
                 showToast("Details updated successfully")
@@ -1174,172 +1007,5 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 showToast("CSV export failed: ${e.message ?: "error"}")
             }
         }
-    }
-
-    // ==================== JSON PARSING HELPERS ====================
-
-    private fun parseProfile(id: String, d: JSONObject, fallbackUid: String): UserProfile = UserProfile(
-        uid = d.optString("uid").ifBlank { fallbackUid.ifBlank { id } },
-        name = d.optString("name"),
-        roll = d.optString("roll"),
-        dept = d.optString("dept"),
-        year = d.optString("year"),
-        phone = d.optString("phone"),
-        email = d.optString("email"),
-        photo = d.optString("photo"),
-        role = d.optString("role"),
-        notifsEnabled = d.optBoolean("notifsEnabled", true),
-        at = d.optLong("at", 0L)
-    )
-
-    private fun parseFoundItem(id: String, d: JSONObject): FoundItem = FoundItem(
-        id = d.optString("id").ifBlank { id },
-        cat = d.optString("cat"),
-        desc = d.optString("desc"),
-        loc = d.optString("loc"),
-        date = d.optString("date"),
-        foundAt = d.optLong("foundAt", 0L),
-        holdDays = d.optInt("holdDays", 45),
-        expiresAt = d.optLong("expiresAt", 0L),
-        status = d.optString("status", "unclaimed"),
-        x = d.optInt("x", 0).takeIf { it > 0 },
-        y = d.optInt("y", 0).takeIf { it > 0 },
-        privateNote = d.optString("privateNote"),
-        finder = d.optString("finder"),
-        finderUid = d.optString("finderUid"),
-        storage = d.optString("storage"),
-        locked = d.optBoolean("locked", false),
-        sensitive = d.optBoolean("sensitive", false),
-        q1 = d.optString("q1"),
-        a1 = d.optString("a1"),
-        q2 = d.optString("q2"),
-        a2 = d.optString("a2"),
-        disposition = d.optString("disposition"),
-        loggedBy = d.optString("loggedBy"),
-        returnLogged = d.optBoolean("returnLogged", false)
-    )
-
-    private fun parseLostReport(docId: String, d: JSONObject, fallbackStu: String): LostReport = LostReport(
-        id = d.optString("id").ifBlank { docId.removePrefix("rep_") },
-        kind = d.optString("kind", "lost"),
-        studentId = d.optString("studentId").ifBlank { fallbackStu },
-        name = d.optString("name"),
-        roll = d.optString("roll"),
-        phone = d.optString("phone"),
-        email = d.optString("email"),
-        cat = d.optString("cat"),
-        desc = d.optString("desc"),
-        zone = d.optString("zone", "Not specified"),
-        x = d.optInt("x", 0).takeIf { it > 0 },
-        y = d.optInt("y", 0).takeIf { it > 0 },
-        whenStr = d.optString("when"),
-        whenTs = d.optLong("whenTs", 0L),
-        ts = d.optLong("ts", 0L),
-        status = d.optString("status", "open"),
-        resolvedAt = d.optLong("resolvedAt", 0L)
-    )
-
-    private fun extractLostReports(docs: List<RawDoc>): List<LostReport> {
-        val out = ArrayList<LostReport>()
-        val seen = HashSet<String>()
-        for (doc in docs) {
-            val d = doc.data
-            if ((d.optString("kind") == "lost" || (d.has("desc") && d.has("cat"))) && d.optString("studentId").isNotBlank()) {
-                val r = parseLostReport(doc.id, d, doc.id)
-                if (seen.add(r.id)) out.add(r)
-                continue
-            }
-            val keys = d.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = d.optJSONObject(k)
-                if (v != null && (v.optString("kind") == "lost" || (v.has("desc") && v.has("cat")))) {
-                    val r = parseLostReport(k, v, doc.id)
-                    if (seen.add(r.id)) out.add(r)
-                }
-            }
-        }
-        return out.sortedByDescending { it.ts }
-    }
-
-    private fun parseClaim(id: String, d: JSONObject): ClaimItem = ClaimItem(
-        id = id,
-        itemId = d.optString("itemId"),
-        itemDesc = d.optString("itemDesc"),
-        cat = d.optString("cat"),
-        studentId = d.optString("studentId"),
-        status = d.optString("status", "requested"),
-        ts = d.optLong("ts", 0L),
-        handoverCode = if (d.isNull("handoverCode")) null else d.optString("handoverCode").takeIf { it.isNotBlank() },
-        failedAttempts = d.optInt("failedAttempts", 0),
-        lockedUntil = d.optLong("lockedUntil", 0L),
-        codeCreatedAt = d.optLong("codeCreatedAt", 0L)
-    )
-
-    private fun parseAllAnswers(docs: List<RawDoc>): Map<String, Map<String, ClaimAnswer>> {
-        val result = HashMap<String, Map<String, ClaimAnswer>>()
-        for (doc in docs) {
-            val perClaim = HashMap<String, ClaimAnswer>()
-            val keys = doc.data.keys()
-            while (keys.hasNext()) {
-                val cid = keys.next()
-                val o = doc.data.optJSONObject(cid)
-                if (o != null) {
-                    perClaim[cid] = ClaimAnswer(o.optString("a1"), o.optString("a2"))
-                }
-            }
-            result[doc.id] = perClaim
-        }
-        return result
-    }
-
-    private fun parseHandover(id: String, d: JSONObject): HandoverRecord = HandoverRecord(
-        id = id,
-        claimId = d.optString("claimId"),
-        itemId = d.optString("itemId"),
-        itemDesc = d.optString("itemDesc"),
-        roll = d.optString("roll"),
-        studentName = d.optString("studentName"),
-        by = d.optString("by"),
-        idChecked = d.optBoolean("idChecked", true),
-        codeVerified = d.optBoolean("codeVerified", true),
-        at = d.optLong("at", 0L)
-    )
-
-    private fun parseAllowlist(docs: List<RawDoc>): List<AdminAllowEntry> {
-        val map = LinkedHashMap<String, AdminAllowEntry>()
-        map[AppConstants.PRIMARY_MANAGER_EMAIL] = AdminAllowEntry(
-            email = AppConstants.PRIMARY_MANAGER_EMAIL,
-            username = "Tharan (Primary)",
-            role = "manager",
-            isPrimary = true
-        )
-        for (doc in docs) {
-            val em = doc.data.optString("email").ifBlank { doc.id }.trim().lowercase(Locale.ROOT)
-            if (em.isNotBlank()) {
-                map[em] = AdminAllowEntry(
-                    email = em,
-                    username = doc.data.optString("username").ifBlank { em.substringBefore('@') },
-                    role = doc.data.optString("role", "admin"),
-                    at = doc.data.optLong("at", 0L),
-                    isPrimary = (em == AppConstants.PRIMARY_MANAGER_EMAIL)
-                )
-            }
-        }
-        return map.values.toList()
-    }
-
-    private fun parseReturnEntries(d: JSONObject?): List<ReturnEntry> {
-        if (d == null) return emptyList()
-        val list = ArrayList<ReturnEntry>()
-        val keys = d.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (k.startsWith("log_")) {
-                val v = d.optJSONObject(k)
-                if (v != null) list.add(ReturnEntry(v.optString("desc"), v.optLong("at", 0L)))
-            }
-        }
-        return list.sortedByDescending { it.at }
     }
 }
