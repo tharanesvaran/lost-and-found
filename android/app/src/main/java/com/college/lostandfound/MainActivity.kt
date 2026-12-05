@@ -80,8 +80,18 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        LiveRealtimeBus.isUiActive = true
+        val s = vm.ui.value
+        if (s.isLoggedIn && !s.needsOnboarding) {
+            SupabaseRealtimeService.syncServiceState(this)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
+        LiveRealtimeBus.isUiActive = false
         val s = vm.ui.value
         if (s.isLoggedIn && !s.needsOnboarding && s.notifsEnabled) {
             SupabaseSyncWorker.scheduleQuickCatchup(this)

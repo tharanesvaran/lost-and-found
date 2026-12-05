@@ -35,6 +35,7 @@ data class AppUiState(
     val studentsQuery: String = "",
     val holdDays: Int = 45,
     val notifsEnabled: Boolean = true,
+    val instantRealtimeEnabled: Boolean = true,
     val isDarkTheme: Boolean = false,
     val publicItems: List<FoundItem> = emptyList(),
     val privItems: List<FoundItem> = emptyList(),
@@ -59,6 +60,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _ui = MutableStateFlow(
         AppUiState(
             notifsEnabled = notifications.isEnabled(),
+            instantRealtimeEnabled = notifications.isInstantRealtimeEnabled(),
             isDarkTheme = notifications.isDarkTheme()
         )
     )
@@ -69,6 +71,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         notifications.createChannel()
         restoreSession()
+        viewModelScope.launch {
+            LiveRealtimeBus.liveChangeSignals.collect {
+                refreshNow(silent = true)
+            }
+        }
     }
 
     fun clearToast() {
@@ -215,12 +222,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 adminName = admName,
                 profile = effectiveProfile,
                 currentTab = defaultTab,
-                notifsEnabled = notifications.isEnabled()
+                notifsEnabled = notifications.isEnabled(),
+                instantRealtimeEnabled = notifications.isInstantRealtimeEnabled()
             )
         }
-        if (notifications.isEnabled()) {
-            SupabaseSyncWorker.schedulePeriodic(getApplication())
-        }
+        syncBackgroundServices()
         startSyncLoop()
     }
 
@@ -253,9 +259,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         currentTab = "browse"
                     )
                 }
-                if (notifications.isEnabled()) {
-                    SupabaseSyncWorker.schedulePeriodic(getApplication())
-                }
+                syncBackgroundServices()
                 showToast("Welcome! Profile saved.")
                 startSyncLoop()
             } catch (e: Exception) {
@@ -270,6 +274,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val uid = _ui.value.authUser?.uid ?: api.session?.uid
         if (!uid.isNullOrBlank()) notifStore.clearUser(uid)
         SupabaseSyncWorker.cancelAll(getApplication())
+        SupabaseRealtimeService.stop(getApplication())
         api.saveRoleState(UserRole.STUDENT, profileReady = false)
         viewModelScope.launch {
             api.signOutRemote()
@@ -277,9 +282,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 isLoading = false,
                 isLoggedIn = false,
                 notifsEnabled = notifications.isEnabled(),
+                instantRealtimeEnabled = notifications.isInstantRealtimeEnabled(),
                 isDarkTheme = notifications.isDarkTheme(),
                 toastMessage = "Signed out successfully"
             )
+        }
+    }
+
+    private fun syncBackgroundServices() {
+        val s = _ui.value
+        val activeUser = s.isLoggedIn && !s.needsOnboarding && api.session != null && api.isProfileReady()
+        if (activeUser && notifications.isEnabled()) {
+            SupabaseSyncWorker.schedulePeriodic(getApplication())
+            SupabaseRealtimeService.syncServiceState(getApplication())
+        } else {
+            SupabaseSyncWorker.cancelAll(getApplication())
+            SupabaseRealtimeService.stop(getApplication())
         }
     }
 
@@ -442,17 +460,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleNotifsEnabled(enabled: Boolean) {
         notifications.setEnabled(enabled)
-        if (enabled && _ui.value.isLoggedIn && !_ui.value.needsOnboarding) {
-            SupabaseSyncWorker.schedulePeriodic(getApplication())
-        } else if (!enabled) {
-            SupabaseSyncWorker.cancelAll(getApplication())
-        }
         _ui.update {
             it.copy(
                 notifsEnabled = enabled,
                 profile = it.profile?.copy(notifsEnabled = enabled)
             )
         }
+        syncBackgroundServices()
         val uid = _ui.value.authUser?.uid ?: return
         viewModelScope.launch {
             try {
@@ -463,6 +477,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         showToast(if (enabled) "Notifications turned ON" else "Notifications turned OFF")
+    }
+
+    fun toggleInstantRealtime(enabled: Boolean) {
+        notifications.setInstantRealtimeEnabled(enabled)
+        _ui.update { it.copy(instantRealtimeEnabled = enabled) }
+        syncBackgroundServices()
+        showToast(
+            if (enabled) "Instant 24/7 Supabase alerts enabled"
+            else "Switched to battery-saver background checks"
+        )
     }
 
     fun submitClaim(item: FoundItem, ans1: String, ans2: String) {

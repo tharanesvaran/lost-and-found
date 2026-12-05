@@ -749,9 +749,24 @@ fun ProfileTab(
                         }
                         Switch(checked = state.notifsEnabled, onCheckedChange = { vm.toggleNotifsEnabled(it) })
                     }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Instant Live Alerts (When Closed)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Keeps live Supabase Realtime connected in background", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = state.instantRealtimeEnabled && state.notifsEnabled,
+                            enabled = state.notifsEnabled,
+                            onCheckedChange = { vm.toggleInstantRealtime(it) }
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (state.notifsEnabled) "● Alerts Active" else "○ Alerts Muted",
+                            when {
+                                !state.notifsEnabled -> "○ Alerts Muted"
+                                state.instantRealtimeEnabled -> "● Live Instant Alerts Active"
+                                else -> "● Battery Saver (15m checks)"
+                            },
                             color = if (state.notifsEnabled) GoodGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp

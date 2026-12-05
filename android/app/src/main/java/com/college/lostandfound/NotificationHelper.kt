@@ -17,8 +17,11 @@ class NotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_ID = "lost_and_found_channel"
+        const val SERVICE_CHANNEL_ID = "lost_and_found_live_service"
+        const val SERVICE_NOTIF_ID = 9001
         private const val PREF_FILE = "lf_native_prefs"
         private const val KEY_NOTIFS = "lf_notifs_enabled"
+        private const val KEY_INSTANT_REALTIME = "lf_instant_realtime"
         private const val KEY_DARK = "lf_dark_theme"
         private val notifIdSeq = AtomicInteger(1000)
     }
@@ -31,6 +34,12 @@ class NotificationHelper(private val context: Context) {
         prefs.edit().putBoolean(KEY_NOTIFS, enabled).apply()
     }
 
+    fun isInstantRealtimeEnabled(): Boolean = prefs.getBoolean(KEY_INSTANT_REALTIME, true)
+
+    fun setInstantRealtimeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_INSTANT_REALTIME, enabled).apply()
+    }
+
     fun isDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK, false)
 
     fun setDarkTheme(dark: Boolean) {
@@ -39,6 +48,7 @@ class NotificationHelper(private val context: Context) {
 
     fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Lost & Found Notifications",
@@ -47,9 +57,42 @@ class NotificationHelper(private val context: Context) {
                 description = "Alerts for lost/found reports, matches, OTP handovers, and claim updates"
                 enableVibration(true)
             }
-            val nm = context.getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(channel)
+            nm.createNotificationChannel(channel)
+
+            val serviceChannel = NotificationChannel(
+                SERVICE_CHANNEL_ID,
+                "Live Campus Alerts Connection",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Keeps instant Supabase alerts active while the app is closed"
+                enableVibration(false)
+                setSound(null, null)
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(serviceChannel)
         }
+    }
+
+    fun buildServiceNotification(): android.app.Notification {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            SERVICE_NOTIF_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, SERVICE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF0B9A89.toInt())
+            .setContentTitle("Lost & Found Live Alerts")
+            .setContentText("Connected to campus database for instant notifications")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(pending)
+            .build()
     }
 
     fun showSystemNotification(title: String, message: String, targetTab: String? = null) {

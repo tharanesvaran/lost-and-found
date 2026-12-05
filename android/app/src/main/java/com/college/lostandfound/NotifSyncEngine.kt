@@ -10,9 +10,21 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.flow.MutableSharedFlow
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+object LiveRealtimeBus {
+    @Volatile
+    var isUiActive: Boolean = false
+
+    val liveChangeSignals = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+
+    fun notifyUiOfDbChange() {
+        liveChangeSignals.tryEmit(System.currentTimeMillis())
+    }
+}
 
 data class PendingAppNotification(
     val title: String,
@@ -496,6 +508,46 @@ object NotifEvaluator {
         }
         return out
     }
+
+    /**
+     * Shared headless sync used by both WorkManager periodic fallback and the
+     * instant Supabase Realtime Foreground Service when the UI is closed/backgrounded.
+     */
+    suspend fun syncBackgroundAndNotify(context: Context) {
+        val api = SupabaseApi(context)
+        val notifications = NotificationHelper(context)
+        notifications.createChannel()
+
+        if (!notifications.isEnabled()) return
+        val session = api.session ?: return
+        if (!api.isProfileReady()) return
+
+        api.ensureValidToken()
+        val store = NotifTrackerStore(context)
+        val role = api.getSavedRole()
+
+        val itemsDocs = api.getCollection("items")
+        val pubItems = itemsDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }
+
+        val alerts = if (role == UserRole.STUDENT) {
+            val claimsDocs = api.getCollection("claims", "studentId", session.uid)
+            val claims = claimsDocs.map { SupabaseParsers.parseClaim(it.id, it.data) }
+            val userDocs = api.getCollection("data/users/${session.uid}")
+            val myLost = userDocs.filter { it.id != "profile" && it.data.optString("kind") == "lost" }
+                .map { SupabaseParsers.parseLostReport(it.id, it.data, session.uid) }
+            evaluateStudent(store, session.uid, pubItems, myLost, claims)
+        } else {
+            val claims = api.getCollection("claims").map { SupabaseParsers.parseClaim(it.id, it.data) }
+            val privItems = api.getCollection("itemPrivate").map { SupabaseParsers.parseFoundItem(it.id, it.data) }
+            val lostReports = SupabaseParsers.extractLostReports(api.getCollection("lost"))
+            val profiles = api.getCollection("profiles").map { SupabaseParsers.parseProfile(it.id, it.data, it.id) }
+            evaluateAdmin(store, session.uid, lostReports, privItems, claims, profiles)
+        }
+
+        alerts.forEach { n ->
+            notifications.showSystemNotification(n.title, n.body, n.targetTab)
+        }
+    }
 }
 
 class SupabaseSyncWorker(
@@ -504,40 +556,8 @@ class SupabaseSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val api = SupabaseApi(applicationContext)
-        val notifications = NotificationHelper(applicationContext)
-        notifications.createChannel()
-
-        if (!notifications.isEnabled()) return Result.success()
-        val session = api.session ?: return Result.success()
-        if (!api.isProfileReady()) return Result.success()
-
         return try {
-            api.ensureValidToken()
-            val store = NotifTrackerStore(applicationContext)
-            val role = api.getSavedRole()
-
-            val itemsDocs = api.getCollection("items")
-            val pubItems = itemsDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }
-
-            val alerts = if (role == UserRole.STUDENT) {
-                val claimsDocs = api.getCollection("claims", "studentId", session.uid)
-                val claims = claimsDocs.map { SupabaseParsers.parseClaim(it.id, it.data) }
-                val userDocs = api.getCollection("data/users/${session.uid}")
-                val myLost = userDocs.filter { it.id != "profile" && it.data.optString("kind") == "lost" }
-                    .map { SupabaseParsers.parseLostReport(it.id, it.data, session.uid) }
-                NotifEvaluator.evaluateStudent(store, session.uid, pubItems, myLost, claims)
-            } else {
-                val claims = api.getCollection("claims").map { SupabaseParsers.parseClaim(it.id, it.data) }
-                val privItems = api.getCollection("itemPrivate").map { SupabaseParsers.parseFoundItem(it.id, it.data) }
-                val lostReports = SupabaseParsers.extractLostReports(api.getCollection("lost"))
-                val profiles = api.getCollection("profiles").map { SupabaseParsers.parseProfile(it.id, it.data, it.id) }
-                NotifEvaluator.evaluateAdmin(store, session.uid, lostReports, privItems, claims, profiles)
-            }
-
-            alerts.forEach { n ->
-                notifications.showSystemNotification(n.title, n.body, n.targetTab)
-            }
+            NotifEvaluator.syncBackgroundAndNotify(applicationContext)
             Result.success()
         } catch (_: IllegalStateException) {
             // Session invalid / expired refresh token; do not keep failing
