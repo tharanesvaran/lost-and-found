@@ -409,7 +409,15 @@ const ic=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">$
 const CATS=[['Phone','phone'],['Wallet','wallet'],['Laptop','laptop'],['Keys','key'],['Bag','bag'],['Water bottle','bottle'],['Books / notes','book'],['Earphones','ear'],['Watch / jewellery','watch'],['Clothing','shirt'],['ID card','id'],['ATM card','card'],['Certificate','cert'],['Other','more']];
 const VALUABLES=['Phone','Wallet','Laptop','Watch / jewellery'], SENSITIVE=['ID card','ATM card','Certificate'];
 const catIcon=c=>(CATS.find(x=>x[0]===c)||[0,'more'])[1];
-const ZONES=[['Nachimuthu Polytechnic',122,103,128,67,{l:['Nachimuthu','Polytechnic'],b:1}],['Block A',290,85,93,165,{l:['BLOCK A'],rot:90,b:1}],['Block B',308,262,56,66,{l:['Block B'],b:1}],['Block C',140,266,132,156,{l:['BLOCK C'],b:1}],['CC Hall',24,222,84,76,{l:['CC HALL'],b:1}],['Book Depot',26,305,84,60,{l:['BOOK','DEPOT'],b:1}]];
+const ZONES=[
+  ['Nachimuthu Polytechnic',114,60,152,50,{l:['Nachimuthu','Polytechnic'],b:1,fs:10}],
+  ['Block A',314,58,72,128,{l:['BLOCK A'],rot:90,b:1,fs:10.5}],
+  ['Block B',318,206,68,28,{l:['Block B'],b:1,fs:9.5}],
+  ['Block C',124,204,146,128,{l:['BLOCK C'],b:1,fs:10.5,quad:1}],
+  ['CS Hall',12,166,72,74,{l:['CS HALL'],b:1,fs:9.5}],
+  ['Book Depot',12,246,72,40,{l:['BOOK','DEPOT'],b:1,fs:8.5}],
+  ['CC Hall',306,360,76,60,{l:['CC HALL'],b:1,fs:10}]
+];
 const zoneAt=(x,y)=>(ZONES.find(z=>x>=z[1]&&x<=z[1]+z[3]&&y>=z[2]&&y<=z[2]+z[4])||['Campus grounds'])[0];
 const STEPS=[['requested','Requested'],['approved','Approved'],['ready','Ready'],['collected','Collected']];
 
@@ -759,7 +767,7 @@ function renderLogin(){
         <div class="feat-ic sun">${ic('pin')}</div>
         <div class="feat-body">
           <h3>Interactive Campus Map</h3>
-          <p>Pinpoint exact locations across Block A, B, C, CC Hall, Nachimuthu Polytechnic, and Book Depot so items can be pinpointed accurately.</p>
+          <p>Pinpoint exact locations across Block A, B, C, CC Hall, CS Hall, Nachimuthu Polytechnic, and Book Depot so items can be pinpointed accurately.</p>
         </div>
       </div>
       <div class="feat-card">
@@ -976,13 +984,20 @@ function paint(anim=true){
 }
 
 /* ---------- map ---------- */
-const ROADS='M0 12H400M95 83L335 74M0 222L135 208L270 193M285 254H355M90 20L108 140L125 280L132 430M262 15L270 150L285 300L300 430M188 128L192 200L190 260L204 350L215 430';
-const DECOR=[[0,115,95,90],[24,372,90,50],[310,338,40,38],[354,338,40,38],[310,384,84,38],[200,226,18,18],[350,262,40,40]];
+const ROADS='M0 46L400 32M0 152L292 140M294 198L400 194M0 355L36 336L160 340L375 356M88 0L96 150L108 340L108 430M290 0L292 198L294 350L292 430M192 95L192 128L182 152L188 225L192 342M214 345L214 412';
+const DECOR=[[0,18,72,118],[128,160,32,26],[246,165,32,20],[0,290,68,42],[12,360,56,22],[322,240,64,24],[322,270,64,22],[322,298,64,24],[234,360,26,56]];
+function campusBaseSVG(zoneDecorator){
+  return `<path class="road" d="${ROADS}"/>${DECOR.map(d=>`<rect class="dec" x="${d[0]}" y="${d[1]}" width="${d[2]}" height="${d[3]}" rx="6"/>`).join('')}
+  ${ZONES.map(z=>{const o=z[5]||{},cx=z[1]+z[3]/2,cy=z[2]+z[4]/2,ls=o.l||[z[0]],fs=o.fs||10,dec=zoneDecorator?zoneDecorator(z):null;
+   const fillAttr=dec&&dec.fill?` style="fill:${dec.fill};stroke:${dec.stroke||'var(--line)'};${dec.sw?`stroke-width:${dec.sw};`:''}"`:'';
+   const quad=o.quad?`<rect x="${z[1]+26}" y="${z[2]+24}" width="${z[3]-52}" height="${z[4]-48}" rx="8" fill="var(--surface2)" stroke="var(--line)" stroke-width="1"/><rect x="${z[1]+70}" y="${z[2]+34}" width="36" height="32" rx="5" fill="var(--line)" opacity=".35" style="pointer-events:none"/>`:'';
+   const badge=dec&&dec.count>0?`<g style="pointer-events:none"><rect x="${z[1]+z[3]-24}" y="${z[2]+4}" width="20" height="15" rx="7.5" fill="${dec.badgeBg||'#e11d48'}"/><text x="${z[1]+z[3]-14}" y="${z[2]+14.5}" text-anchor="middle" style="font-size:9px;fill:#fff;font-weight:800">${dec.count}</text></g>`:'';
+   return `<rect class="z ${o.b?'b':''}"${fillAttr} x="${z[1]}" y="${z[2]}" width="${z[3]}" height="${z[4]}" rx="9" data-z="${z[0]}"/>${quad}<text ${o.rot?`transform="rotate(${o.rot} ${cx} ${cy})"`:''} text-anchor="middle" style="font-size:${fs}px">${ls.map((t,i)=>`<tspan x="${cx}" y="${cy+(i-(ls.length-1)/2)*(fs+2)+fs*.35}">${t}</tspan>`).join('')}</text>${badge}`}).join('')}
+  <circle cx="377" cy="23" r="13" fill="var(--surface)" stroke="var(--line)" stroke-width="1.2" opacity=".92"/><text class="nrth" x="377" y="21" text-anchor="middle" style="font-size:9px">N</text><path class="nrth-a" d="M377 32V24M374 27l3-3 3 3" style="stroke:var(--brand);stroke-width:1.8"/>`;
+}
 function mapSVG(id,optText='Tap the map to mark the spot'){return `<svg class="map" id="${id}" viewBox="0 0 400 430" role="img" aria-label="Campus map. Tap to drop a pin.">
- <path class="road" d="${ROADS}"/>${DECOR.map(d=>`<rect class="dec" x="${d[0]}" y="${d[1]}" width="${d[2]}" height="${d[3]}" rx="4"/>`).join('')}<circle class="dec" cx="139" cy="217" r="20"/>
- ${ZONES.map(z=>{const o=z[5]||{},cx=z[1]+z[3]/2,cy=z[2]+z[4]/2,ls=o.l||[z[0]],fs=o.fs||10;
-  return `<rect class="z ${o.b?'b':''}" x="${z[1]}" y="${z[2]}" width="${z[3]}" height="${z[4]}" rx="7" data-z="${z[0]}"/><text ${o.rot?`transform="rotate(${o.rot} ${cx} ${cy})"`:''} text-anchor="middle" style="font-size:${fs}px">${ls.map((t,i)=>`<tspan x="${cx}" y="${cy+(i-(ls.length-1)/2)*(fs+2)+fs*.35}">${t}</tspan>`).join('')}</text>`}).join('')}
- <g id="${id}-pin"></g><text class="nrth" x="380" y="26" text-anchor="middle">N</text><path class="nrth-a" d="M380 30v14M376 35l4-5 4 5"/></svg>
+ ${campusBaseSVG()}
+ <g id="${id}-pin"></g></svg>
  <div class="pinlabel" id="${id}-lbl" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
    <div style="display:flex;align-items:center;gap:6px">${ic('pin')}<span id="${id}-txt">${optText}</span></div>
    <button type="button" class="btn ghost sm" id="${id}-clr" style="display:none;padding:2px 8px;font-size:11px;margin:0" onclick="event.stopPropagation();if(window.clearMapPin)window.clearMapPin('${id}')">Clear pin</button>
@@ -1700,7 +1715,7 @@ VIEWS.add=()=>{const pf=S.prefill||{};return head('Add found item','Log everythi
  <div class="msg-bad" id="lerr"></div><button class="btn" style="justify-self:start">Save item</button></form>`};
 AFTER.add=()=>{const sync=()=>{const c=$('#ac').value,v=VALUABLES.includes(c),s=SENSITIVE.includes(c);$('#alk').checked=v||s;$('#vq').hidden=s;$('#sens').hidden=!s;if(!$('#as').value||/^(Shelf|Cabinet)/.test($('#as').dataset.auto||'x'))$('#as').dataset.auto=$('#as').value=(v||s)?'Cabinet L-'+(S.priv.filter(i=>i.locked).length+1):'Shelf A-'+(S.priv.filter(i=>!i.locked).length+1)};
   $('#ac').onchange=sync;sync();
-  const put=bindMap('am',pk=>{const o=[...$('#al').options].find(o=>o.value===pk.zone);$('#al').value=o?o.value:'Campus grounds'});
+  const put=bindMap('am',pk=>{if(!pk){$('#al').value='Campus grounds';return}const o=[...$('#al').options].find(o=>o.value===pk.zone);$('#al').value=o?o.value:'Campus grounds'});
   $('#al').onchange=()=>{const z=ZONES.find(z=>z[0]===$('#al').value);if(z){S.pick={x:Math.round(z[1]+z[3]/2),y:Math.round(z[2]+z[4]/2),zone:z[0]};put()}};
   $('#af').onsubmit=async e=>{e.preventDefault();const cat=$('#ac').value,sens=SENSITIVE.includes(cat),hold=S.settings.holdDays||45,d=new Date($('#ad').value).getTime()||now();
     const fin=$('#af2').value.trim(),m=fin.match(/\(([^)]+)\)$/),fp=S.profiles.find(p=>m&&p.roll===m[1])||S.profiles.find(p=>p.name.toLowerCase()===fin.toLowerCase());
@@ -2614,12 +2629,81 @@ AFTER.matches=()=>{
   }
 };
 
-VIEWS.reports=()=>{const it=S.priv,by=k=>Object.entries(it.reduce((m,i)=>(m[i[k]]=(m[i[k]]||0)+1,m),{})).sort((a,b)=>b[1]-a[1]),cats=by('cat'),locs=by('loc'),mx=Math.max(1,...cats.map(x=>x[1]),...locs.map(x=>x[1]));
-  const wk=it.filter(i=>now()-i.foundAt<7*DAY);const bars=a=>a.length?a.map(([k,v])=>`<div class="bar"><span>${esc(k)}</span><div><i style="--w:${v/mx*100}%"></i></div><span>${v}</span></div>`).join(''):'<p class="hint">No data yet.</p>';
+function buildHeatmapData(mode='all'){
+  const points=[],zoneCounts={};
+  ZONES.forEach(z=>zoneCounts[z[0]]=0);
+  zoneCounts['Campus grounds']=0;
+  const addPoint=(zoneName,x,y,kind)=>{
+    const zMatch=ZONES.find(z=>z[0].toLowerCase()===(zoneName||'').trim().toLowerCase());
+    const zKey=zMatch?zMatch[0]:(zoneName==='Not specified'||!zoneName?'Campus grounds':zoneName);
+    zoneCounts[zKey]=(zoneCounts[zKey]||0)+1;
+    let px=Number(x),py=Number(y);
+    if(!(px>0&&py>0)&&zMatch){px=zMatch[1]+zMatch[3]/2;py=zMatch[2]+zMatch[4]/2;}
+    if(px>0&&py>0)points.push({x:px,y:py,kind,zone:zKey});
+  };
+  if(mode==='all'||mode==='lost')(S.lost||[]).forEach(l=>addPoint(l.zone,l.x,l.y,'lost'));
+  if(mode==='all'||mode==='found')(S.priv||[]).forEach(i=>addPoint(i.loc,i.x||i.locX,i.y||i.locY,'found'));
+  const maxZone=Math.max(1,...ZONES.map(z=>zoneCounts[z[0]]||0));
+  const ranked=Object.entries(zoneCounts).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
+  return {points,zoneCounts,maxZone,ranked,total:points.length};
+}
+function renderHeatmapSVG(mode='all'){
+  const hmData=buildHeatmapData(mode),{points,zoneCounts,maxZone,ranked}=hmData;
+  const heatColor=(cnt)=>{
+    if(!cnt)return null;
+    const t=Math.min(1,cnt/maxZone);
+    if(t>=0.7)return{fill:'rgba(225,29,72,.24)',stroke:'#e11d48',sw:'2',badgeBg:'#e11d48',count:cnt};
+    if(t>=0.35)return{fill:'rgba(255,106,77,.22)',stroke:'#ff6a4d',sw:'1.8',badgeBg:'#ff6a4d',count:cnt};
+    return{fill:'rgba(245,158,11,.20)',stroke:'#d97706',sw:'1.6',badgeBg:'#d97706',count:cnt};
+  };
+  const glows=points.map(p=>{
+    const col=p.kind==='lost'?'225,29,72':'11,154,137';
+    return `<circle cx="${p.x}" cy="${p.y}" r="22" fill="rgba(245,158,11,.14)" style="pointer-events:none"/><circle cx="${p.x}" cy="${p.y}" r="11" fill="rgba(${col},.28)" style="pointer-events:none"/><circle cx="${p.x}" cy="${p.y}" r="3.5" fill="rgb(${col})" stroke="#fff" stroke-width="1.2" style="pointer-events:none"/>`;
+  }).join('');
+  const topHotspot=ranked.length?`${ranked[0][0]} (${ranked[0][1]})`:'No pinned incidents yet';
+  return {
+    topHotspot,
+    ranked,
+    maxZone:Math.max(1,...ranked.map(x=>x[1])),
+    totalCount:points.length,
+    svg:`<svg class="map" viewBox="0 0 400 430" style="cursor:default;max-width:460px" role="img" aria-label="Campus loss and found heatmap">${campusBaseSVG(z=>heatColor(zoneCounts[z[0]]||0))}${glows}</svg>`
+  };
+}
+
+VIEWS.reports=()=>{const it=S.priv,lostAll=S.lost||[],hmMode=S.hmMode||'all',by=k=>Object.entries(it.reduce((m,i)=>(m[i[k]]=(m[i[k]]||0)+1,m),{})).sort((a,b)=>b[1]-a[1]),cats=by('cat'),locs=by('loc'),mx=Math.max(1,...cats.map(x=>x[1]),...locs.map(x=>x[1]));
+  const wk=it.filter(i=>now()-i.foundAt<7*DAY);const bars=(a,scale=mx)=>a.length?a.map(([k,v])=>`<div class="bar"><span>${esc(k)}</span><div><i style="--w:${v/scale*100}%"></i></div><span>${v}</span></div>`).join(''):'<p class="hint">No data yet.</p>';
+  const hm=renderHeatmapSVG(hmMode);
   return head('Monthly report','What gets lost most, and where.',`<button class="btn ghost sm" id="csv">${ic('dl')}Export CSV</button>`)+
-  `<div class="grid2"><div class="card rise"><h3 style="font-size:18px">Most lost categories</h3>${bars(cats)}</div><div class="card rise"><h3 style="font-size:18px">Hotspots</h3>${bars(locs)}</div></div>
+  `<div class="card rise" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+      <div><h3 style="font-size:18px;margin:0">Campus Map Loss Heatmap</h3><p class="hint" style="margin:2px 0 0">Top hotspot: <b style="color:var(--hot)">${esc(hm.topHotspot)}</b> · ${lostAll.length} lost reports, ${it.length} found items</p></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm ${hmMode==='all'?'':'ghost'}" data-hm="all">All (${lostAll.length+it.length})</button>
+        <button type="button" class="btn sm ${hmMode==='lost'?'':'ghost'}" data-hm="lost">Lost (${lostAll.length})</button>
+        <button type="button" class="btn sm ${hmMode==='found'?'':'ghost'}" data-hm="found">Found (${it.length})</button>
+      </div>
+    </div>
+    <div class="grid2" style="align-items:center;gap:18px">
+      <div>${hm.svg}</div>
+      <div style="display:grid;gap:10px">
+        <div style="padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--line)">
+          <b style="font-size:13px;display:block;margin-bottom:8px">Heat Intensity Legend</b>
+          <div style="height:10px;border-radius:999px;background:linear-gradient(90deg,#f59e0b 0%,#ff6a4d 50%,#e11d48 100%);margin-bottom:6px"></div>
+          <div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--muted)"><span>Low frequency</span><span>Moderate</span><span>High hotspot</span></div>
+          <div class="row" style="gap:14px;margin-top:10px;font-size:12px;color:var(--muted)">
+            <span style="display:inline-flex;align-items:center;gap:5px"><i style="width:9px;height:9px;border-radius:50%;background:#e11d48;display:inline-block"></i>Lost report pin</span>
+            <span style="display:inline-flex;align-items:center;gap:5px"><i style="width:9px;height:9px;border-radius:50%;background:#0b9a89;display:inline-block"></i>Found item pin</span>
+          </div>
+        </div>
+        <div><b style="font-size:13.5px;display:block;margin-bottom:6px">Zone Incident Breakdown</b>${bars(hm.ranked,hm.maxZone)}</div>
+      </div>
+    </div>
+  </div>
+  <div class="grid2"><div class="card rise"><h3 style="font-size:18px">Most lost categories</h3>${bars(cats)}</div><div class="card rise"><h3 style="font-size:18px">Found item hotspots</h3>${bars(locs)}</div></div>
   <div class="card rise" style="margin-top:14px"><h3 style="font-size:18px">Weekly notice</h3><p class="hint">One notice for the week instead of many messages. Copy it into an email or post it on the portal.</p><textarea class="in" id="dg" readonly style="margin:10px 0">${esc(`Lost & Found: new items this week\n\n`+(wk.filter(i=>!i.sensitive).map(i=>`- ${i.cat}: ${i.desc} (found at ${i.loc}, ${fmtDate(i.date||i.foundAt)})`).join('\n')||'- No new public items this week.')+`\n\nIf one is yours, open the portal and tap "This is mine". Bring your college ID to the admin office for pickup.`)}</textarea><button class="btn sm" id="cdg">${ic('copy')}Copy notice</button></div>`};
-AFTER.reports=()=>{$('#cdg').onclick=async()=>{try{await navigator.clipboard.writeText($('#dg').value);toast('Notice copied')}catch(e){$('#dg').select();toast('Select and copy the text')}};
+AFTER.reports=()=>{
+  $$('[data-hm]').forEach(b=>b.onclick=()=>{S.hmMode=b.dataset.hm;draw(true)});
+  $('#cdg').onclick=async()=>{try{await navigator.clipboard.writeText($('#dg').value);toast('Notice copied')}catch(e){$('#dg').select();toast('Select and copy the text')}};
   $('#csv').onclick=async()=>{
     const headers=['Type','Category','Description','Location','Date','Time','Status','Storage','Person / Finder'];
     const foundRows=(S.priv||[]).map(i=>{

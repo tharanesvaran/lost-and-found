@@ -134,7 +134,9 @@ data class CampusZoneDef(
     val w: Int,
     val h: Int,
     val lines: List<String>,
-    val isBuilding: Boolean = true
+    val isBuilding: Boolean = true,
+    val rotateDeg: Float = 0f,
+    val isQuad: Boolean = false
 )
 
 data class InAppBannerData(
@@ -160,12 +162,13 @@ object AppConstants {
     val DISPOSITIONS = listOf("Donated", "Disposed", "Welfare fund")
 
     val ZONES = listOf(
-        CampusZoneDef("Nachimuthu Polytechnic", 122, 103, 128, 67, listOf("Nachimuthu", "Polytechnic")),
-        CampusZoneDef("Block A", 290, 85, 93, 165, listOf("BLOCK A")),
-        CampusZoneDef("Block B", 308, 262, 56, 66, listOf("Block B")),
-        CampusZoneDef("Block C", 140, 266, 132, 156, listOf("BLOCK C")),
-        CampusZoneDef("CC Hall", 24, 222, 84, 76, listOf("CC HALL")),
-        CampusZoneDef("Book Depot", 26, 305, 84, 60, listOf("BOOK", "DEPOT"))
+        CampusZoneDef("Nachimuthu Polytechnic", 114, 60, 152, 50, listOf("Nachimuthu", "Polytechnic")),
+        CampusZoneDef("Block A", 314, 58, 72, 128, listOf("BLOCK A"), rotateDeg = 90f),
+        CampusZoneDef("Block B", 318, 206, 68, 28, listOf("Block B")),
+        CampusZoneDef("Block C", 124, 204, 146, 128, listOf("BLOCK C"), isQuad = true),
+        CampusZoneDef("CS Hall", 12, 166, 72, 74, listOf("CS HALL")),
+        CampusZoneDef("Book Depot", 12, 246, 72, 40, listOf("BOOK", "DEPOT")),
+        CampusZoneDef("CC Hall", 306, 360, 76, 60, listOf("CC HALL"))
     )
 
     fun isPrimaryManager(email: String?): Boolean =

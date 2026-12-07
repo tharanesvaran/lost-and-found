@@ -649,6 +649,10 @@ fun AdminToolsTab(state: AppUiState, vm: MainViewModel) {
         }
 
         item {
+            CampusLossHeatmapCard(lostReports = state.lostReports, privItems = state.privItems)
+        }
+
+        item {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Most Lost Categories", fontWeight = FontWeight.Bold, fontSize = 16.sp)

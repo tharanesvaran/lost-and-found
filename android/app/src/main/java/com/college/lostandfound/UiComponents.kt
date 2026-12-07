@@ -26,16 +26,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -43,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.util.Calendar
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 val BrandTeal = Color(0xFF0B9A89)
@@ -273,6 +280,195 @@ fun DateTimePickerButton(
     }
 }
 
+private data class ZoneHeatStyle(
+    val fill: Color,
+    val stroke: Color,
+    val count: Int,
+    val badgeBg: Color
+)
+
+private fun DrawScope.drawCampusBase(
+    measurer: TextMeasurer,
+    bgCard: Color,
+    zoneFill: Color,
+    zoneStroke: Color,
+    textCol: Color,
+    mutedCol: Color,
+    selectedZoneName: String? = null,
+    activeFill: Color = zoneFill,
+    activeStroke: Color = BrandTeal,
+    heatStyles: Map<String, ZoneHeatStyle> = emptyMap()
+) {
+    val sx = size.width / 400f
+    val sy = size.height / 430f
+
+    // Campus road network matching layout
+    val roadCol = zoneStroke.copy(alpha = 0.55f)
+    val polylines = listOf(
+        listOf(Offset(0f, 46f), Offset(400f, 32f)),
+        listOf(Offset(0f, 152f), Offset(292f, 140f)),
+        listOf(Offset(294f, 198f), Offset(400f, 194f)),
+        listOf(Offset(0f, 355f), Offset(36f, 336f), Offset(160f, 340f), Offset(375f, 356f)),
+        listOf(Offset(88f, 0f), Offset(96f, 150f), Offset(108f, 340f), Offset(108f, 430f)),
+        listOf(Offset(290f, 0f), Offset(292f, 198f), Offset(294f, 350f), Offset(292f, 430f))
+    )
+    polylines.forEach { pts ->
+        for (i in 0 until pts.size - 1) {
+            drawLine(
+                color = roadCol,
+                start = Offset(pts[i].x * sx, pts[i].y * sy),
+                end = Offset(pts[i + 1].x * sx, pts[i + 1].y * sy),
+                strokeWidth = 10f * sx,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+    val walks = listOf(
+        listOf(Offset(192f, 95f), Offset(192f, 128f), Offset(182f, 152f), Offset(188f, 225f), Offset(192f, 342f)),
+        listOf(Offset(214f, 345f), Offset(214f, 412f))
+    )
+    walks.forEach { pts ->
+        for (i in 0 until pts.size - 1) {
+            drawLine(
+                color = roadCol,
+                start = Offset(pts[i].x * sx, pts[i].y * sy),
+                end = Offset(pts[i + 1].x * sx, pts[i + 1].y * sy),
+                strokeWidth = 6f * sx,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    // Surrounding unlabeled campus structures
+    val decors = listOf(
+        listOf(0f, 18f, 72f, 118f),
+        listOf(128f, 160f, 32f, 26f),
+        listOf(246f, 165f, 32f, 20f),
+        listOf(0f, 290f, 68f, 42f),
+        listOf(12f, 360f, 56f, 22f),
+        listOf(322f, 240f, 64f, 24f),
+        listOf(322f, 270f, 64f, 22f),
+        listOf(322f, 298f, 64f, 24f),
+        listOf(234f, 360f, 26f, 56f)
+    )
+    val decorFill = zoneStroke.copy(alpha = 0.25f)
+    decors.forEach { d ->
+        drawRoundRect(
+            color = decorFill,
+            topLeft = Offset(d[0] * sx, d[1] * sy),
+            size = Size(d[2] * sx, d[3] * sy),
+            cornerRadius = CornerRadius(6f * sx, 6f * sx)
+        )
+    }
+
+    // Interactive campus building zones
+    AppConstants.ZONES.forEach { z ->
+        val isSelected = selectedZoneName == z.name
+        val hs = heatStyles[z.name]
+        val left = z.x * sx
+        val top = z.y * sy
+        val w = z.w * sx
+        val h = z.h * sy
+
+        val cardFill = when {
+            hs != null -> hs.fill
+            isSelected -> activeFill
+            else -> zoneFill
+        }
+        val cardStroke = when {
+            hs != null -> hs.stroke
+            isSelected -> activeStroke
+            else -> zoneStroke
+        }
+
+        drawRoundRect(
+            color = cardFill,
+            topLeft = Offset(left, top),
+            size = Size(w, h),
+            cornerRadius = CornerRadius(9f * sx, 9f * sx)
+        )
+        drawRoundRect(
+            color = cardStroke,
+            topLeft = Offset(left, top),
+            size = Size(w, h),
+            cornerRadius = CornerRadius(9f * sx, 9f * sx),
+            style = Stroke(width = if (isSelected || hs != null) 2.5f else 1.5f)
+        )
+
+        if (z.isQuad) {
+            drawRoundRect(
+                color = bgCard,
+                topLeft = Offset((z.x + 26) * sx, (z.y + 24) * sy),
+                size = Size((z.w - 52) * sx, (z.h - 48) * sy),
+                cornerRadius = CornerRadius(8f * sx, 8f * sx)
+            )
+            drawRoundRect(
+                color = zoneStroke.copy(alpha = 0.6f),
+                topLeft = Offset((z.x + 26) * sx, (z.y + 24) * sy),
+                size = Size((z.w - 52) * sx, (z.h - 48) * sy),
+                cornerRadius = CornerRadius(8f * sx, 8f * sx),
+                style = Stroke(width = 1f)
+            )
+            drawRoundRect(
+                color = decorFill,
+                topLeft = Offset((z.x + 70) * sx, (z.y + 34) * sy),
+                size = Size(36f * sx, 32f * sy),
+                cornerRadius = CornerRadius(5f * sx, 5f * sx)
+            )
+        }
+
+        val labelTxt = z.lines.joinToString("\n")
+        val layout = measurer.measure(
+            text = labelTxt,
+            style = TextStyle(color = textCol, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        )
+        val cx = left + w / 2f
+        val cy = top + h / 2f
+        if (z.rotateDeg != 0f) {
+            rotate(degrees = z.rotateDeg, pivot = Offset(cx, cy)) {
+                drawText(
+                    textLayoutResult = layout,
+                    topLeft = Offset(cx - layout.size.width / 2f, cy - layout.size.height / 2f)
+                )
+            }
+        } else {
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(cx - layout.size.width / 2f, cy - layout.size.height / 2f)
+            )
+        }
+
+        if (hs != null && hs.count > 0) {
+            val badgeCenter = Offset(left + w - 12f * sx, top + 11f * sy)
+            drawCircle(color = hs.badgeBg, radius = 9f * sx, center = badgeCenter)
+            val bLayout = measurer.measure(
+                text = "${hs.count}",
+                style = TextStyle(color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
+            )
+            drawText(
+                textLayoutResult = bLayout,
+                topLeft = Offset(badgeCenter.x - bLayout.size.width / 2f, badgeCenter.y - bLayout.size.height / 2f)
+            )
+        }
+    }
+
+    // North compass indicator
+    val compCenter = Offset(377f * sx, 23f * sy)
+    drawCircle(color = zoneFill.copy(alpha = 0.92f), radius = 13f * sx, center = compCenter)
+    drawCircle(color = zoneStroke, radius = 13f * sx, center = compCenter, style = Stroke(width = 1.2f * sx))
+    val nLayout = measurer.measure(
+        text = "N",
+        style = TextStyle(color = mutedCol, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+    )
+    drawText(
+        textLayoutResult = nLayout,
+        topLeft = Offset(compCenter.x - nLayout.size.width / 2f, 11f * sy)
+    )
+    drawLine(color = BrandTeal, start = Offset(377f * sx, 32f * sy), end = Offset(377f * sx, 24f * sy), strokeWidth = 1.8f * sx, cap = StrokeCap.Round)
+    drawLine(color = BrandTeal, start = Offset(374f * sx, 27f * sy), end = Offset(377f * sx, 24f * sy), strokeWidth = 1.8f * sx, cap = StrokeCap.Round)
+    drawLine(color = BrandTeal, start = Offset(380f * sx, 27f * sy), end = Offset(377f * sx, 24f * sy), strokeWidth = 1.8f * sx, cap = StrokeCap.Round)
+}
+
 @Composable
 fun CampusMapCanvas(
     pick: MapPick?,
@@ -287,6 +483,7 @@ fun CampusMapCanvas(
     val zoneStroke = MaterialTheme.colorScheme.outline
     val activeStroke = MaterialTheme.colorScheme.primary
     val textCol = MaterialTheme.colorScheme.onSurface
+    val mutedCol = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
@@ -312,58 +509,17 @@ fun CampusMapCanvas(
                 val sx = size.width / 400f
                 val sy = size.height / 430f
 
-                // Main campus road paths
-                val roadCol = zoneStroke.copy(alpha = 0.7f)
-                val roads = listOf(
-                    Offset(0f, 12f) to Offset(400f, 12f),
-                    Offset(95f, 83f) to Offset(335f, 74f),
-                    Offset(0f, 222f) to Offset(270f, 193f),
-                    Offset(90f, 20f) to Offset(132f, 430f),
-                    Offset(262f, 15f) to Offset(300f, 430f),
-                    Offset(188f, 128f) to Offset(215f, 430f)
+                drawCampusBase(
+                    measurer = measurer,
+                    bgCard = bgCard,
+                    zoneFill = zoneFill,
+                    zoneStroke = zoneStroke,
+                    textCol = textCol,
+                    mutedCol = mutedCol,
+                    selectedZoneName = pick?.zone,
+                    activeFill = activeFill,
+                    activeStroke = activeStroke
                 )
-                roads.forEach { (a, b) ->
-                    drawLine(
-                        color = roadCol,
-                        start = Offset(a.x * sx, a.y * sy),
-                        end = Offset(b.x * sx, b.y * sy),
-                        strokeWidth = 7f * sx
-                    )
-                }
-
-                // Zones
-                AppConstants.ZONES.forEach { z ->
-                    val isSelected = pick?.zone == z.name
-                    val left = z.x * sx
-                    val top = z.y * sy
-                    val w = z.w * sx
-                    val h = z.h * sy
-                    drawRoundRect(
-                        color = if (isSelected) activeFill else zoneFill,
-                        topLeft = Offset(left, top),
-                        size = Size(w, h),
-                        cornerRadius = CornerRadius(10f * sx, 10f * sx)
-                    )
-                    drawRoundRect(
-                        color = if (isSelected) activeStroke else zoneStroke,
-                        topLeft = Offset(left, top),
-                        size = Size(w, h),
-                        cornerRadius = CornerRadius(10f * sx, 10f * sx),
-                        style = Stroke(width = if (isSelected) 3f else 1.5f)
-                    )
-                    val labelTxt = z.lines.joinToString("\n")
-                    val layout = measurer.measure(
-                        text = labelTxt,
-                        style = TextStyle(color = textCol, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    )
-                    drawText(
-                        textLayoutResult = layout,
-                        topLeft = Offset(
-                            left + (w - layout.size.width) / 2f,
-                            top + (h - layout.size.height) / 2f
-                        )
-                    )
-                }
 
                 // Pin
                 if (pick != null) {
@@ -404,6 +560,175 @@ fun CampusMapCanvas(
             if (pick != null) {
                 TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                     Text("Clear pin", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+private data class HeatPlotPoint(
+    val x: Float,
+    val y: Float,
+    val isLost: Boolean
+)
+
+@Composable
+fun CampusLossHeatmapCard(
+    lostReports: List<LostReport>,
+    privItems: List<FoundItem>
+) {
+    var mode by remember { mutableStateOf("all") }
+    val measurer = rememberTextMeasurer()
+    val bgCard = MaterialTheme.colorScheme.surfaceVariant
+    val zoneFill = MaterialTheme.colorScheme.surface
+    val zoneStroke = MaterialTheme.colorScheme.outline
+    val textCol = MaterialTheme.colorScheme.onSurface
+    val mutedCol = MaterialTheme.colorScheme.onSurfaceVariant
+
+    val (points, zoneCounts, ranked) = remember(lostReports, privItems, mode) {
+        val pts = ArrayList<HeatPlotPoint>()
+        val counts = LinkedHashMap<String, Int>()
+        AppConstants.ZONES.forEach { counts[it.name] = 0 }
+
+        fun addIncident(zoneRaw: String, px: Int?, py: Int?, isLost: Boolean) {
+            val zMatch = AppConstants.ZONES.firstOrNull { it.name.equals(zoneRaw.trim(), ignoreCase = true) }
+            val key = zMatch?.name ?: if (zoneRaw.isBlank() || zoneRaw == "Not specified") "Campus grounds" else zoneRaw
+            counts[key] = (counts[key] ?: 0) + 1
+            val fx = px?.takeIf { it > 0 }?.toFloat() ?: zMatch?.let { it.x + it.w / 2f }
+            val fy = py?.takeIf { it > 0 }?.toFloat() ?: zMatch?.let { it.y + it.h / 2f }
+            if (fx != null && fy != null) {
+                pts.add(HeatPlotPoint(fx, fy, isLost))
+            }
+        }
+
+        if (mode == "all" || mode == "lost") {
+            lostReports.forEach { l -> addIncident(l.zone, l.x, l.y, isLost = true) }
+        }
+        if (mode == "all" || mode == "found") {
+            privItems.forEach { i -> addIncident(i.loc, i.x, i.y, isLost = false) }
+        }
+        val sorted = counts.entries.filter { it.value > 0 }.sortedByDescending { it.value }.map { it.key to it.value }
+        Triple(pts, counts, sorted)
+    }
+
+    val maxZone = max(1, AppConstants.ZONES.maxOfOrNull { zoneCounts[it.name] ?: 0 } ?: 1)
+    val heatStyles = remember(zoneCounts, maxZone) {
+        val map = HashMap<String, ZoneHeatStyle>()
+        AppConstants.ZONES.forEach { z ->
+            val cnt = zoneCounts[z.name] ?: 0
+            if (cnt > 0) {
+                val t = (cnt.toFloat() / maxZone).coerceIn(0f, 1f)
+                val style = when {
+                    t >= 0.7f -> ZoneHeatStyle(Color(0xFFE11D48).copy(alpha = 0.24f), Color(0xFFE11D48), cnt, Color(0xFFE11D48))
+                    t >= 0.35f -> ZoneHeatStyle(HotCoral.copy(alpha = 0.22f), HotCoral, cnt, HotCoral)
+                    else -> ZoneHeatStyle(WarnAmber.copy(alpha = 0.20f), WarnAmber, cnt, WarnAmber)
+                }
+                map[z.name] = style
+            }
+        }
+        map
+    }
+
+    val topHotspot = ranked.firstOrNull()?.let { "${it.first} (${it.second})" } ?: "No incidents yet"
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Campus Map Loss Heatmap", fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
+            Text(
+                "Top hotspot: $topHotspot · ${lostReports.size} lost, ${privItems.size} found",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = mode == "all", onClick = { mode = "all" }, label = { Text("All (${lostReports.size + privItems.size})", fontSize = 11.5.sp) })
+                FilterChip(selected = mode == "lost", onClick = { mode = "lost" }, label = { Text("Lost (${lostReports.size})", fontSize = 11.5.sp) })
+                FilterChip(selected = mode == "found", onClick = { mode = "found" }, label = { Text("Found (${privItems.size})", fontSize = 11.5.sp) })
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(400f / 430f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(bgCard)
+                    .border(1.dp, zoneStroke, RoundedCornerShape(16.dp))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val sx = size.width / 400f
+                    val sy = size.height / 430f
+
+                    drawCampusBase(
+                        measurer = measurer,
+                        bgCard = bgCard,
+                        zoneFill = zoneFill,
+                        zoneStroke = zoneStroke,
+                        textCol = textCol,
+                        mutedCol = mutedCol,
+                        heatStyles = heatStyles
+                    )
+
+                    points.forEach { p ->
+                        val c = Offset(p.x * sx, p.y * sy)
+                        val pinCol = if (p.isLost) Color(0xFFE11D48) else BrandTeal
+                        drawCircle(color = WarnAmber.copy(alpha = 0.14f), radius = 22f * sx, center = c)
+                        drawCircle(color = pinCol.copy(alpha = 0.28f), radius = 11f * sx, center = c)
+                        drawCircle(color = pinCol, radius = 3.5f * sx, center = c)
+                        drawCircle(color = Color.White, radius = 3.5f * sx, center = c, style = Stroke(width = 1.2f * sx))
+                    }
+                }
+            }
+
+            // Legend bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brush.horizontalGradient(listOf(WarnAmber, HotCoral, Color(0xFFE11D48))))
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Low frequency", fontSize = 10.5.sp, color = mutedCol)
+                    Text("Moderate", fontSize = 10.5.sp, color = mutedCol)
+                    Text("High hotspot", fontSize = 10.5.sp, color = mutedCol)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFE11D48)))
+                        Text("Lost report", fontSize = 11.sp, color = mutedCol)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(BrandTeal))
+                        Text("Found item", fontSize = 11.sp, color = mutedCol)
+                    }
+                }
+            }
+
+            if (ranked.isNotEmpty()) {
+                val maxListCount = max(1, ranked.first().second)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Zone Incident Breakdown", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    ranked.forEach { (zoneName, cnt) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(zoneName, fontSize = 12.sp, modifier = Modifier.width(125.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                Box(Modifier.fillMaxWidth(cnt.toFloat() / maxListCount).fillMaxHeight().background(HotCoral))
+                            }
+                            Text("$cnt", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
