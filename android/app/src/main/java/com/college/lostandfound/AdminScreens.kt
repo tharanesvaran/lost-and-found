@@ -312,7 +312,7 @@ fun AdminClaimsTab(
     ) {
         item {
             Text("Claims", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Verify student photo, ownership answers, and process handovers.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Compare competing claims side-by-side, verify identity, or decline before handover.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.claims.isEmpty()) {
             item {
@@ -321,76 +321,119 @@ fun AdminClaimsTab(
                 }
             }
         } else {
-            items(state.claims, key = { it.id }) { c ->
-                val claimant = state.profiles.firstOrNull { it.uid == c.studentId }
-                val ans = state.claimAnswers[c.studentId]?.get(c.id) ?: ClaimAnswer()
-                val it = state.privItems.firstOrNull { i -> i.id == c.itemId }
-                val m1 = ans.a1.isNotBlank() && it?.a1?.isNotBlank() == true && ans.a1.trim().equals(it.a1.trim(), ignoreCase = true)
-                val nowMs = System.currentTimeMillis()
-                val isLocked = c.lockedUntil > nowMs
-                val lockMins = if (isLocked) maxOf(1L, (c.lockedUntil - nowMs + 59_999L) / 60_000L) else 0L
+            val grouped = state.claims.groupBy { it.itemId }.entries.toList()
+            items(grouped, key = { it.key }) { (itemId, groupClaims) ->
+                val it = state.privItems.firstOrNull { i -> i.id == itemId }
+                val first = groupClaims.first()
+                val competingCount = groupClaims.count { it.status != "rejected" }
+                val hasWinner = groupClaims.any { it.status in setOf("approved", "ready", "collected") }
 
                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(c.itemDesc, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                                Text("${AppConstants.formatDateTimeDisplay(null, c.ts)} · ${it?.storage.orEmpty()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(first.itemDesc, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Text("${it?.storage.orEmpty().ifBlank { "Admin Office" }} · ${groupClaims.size} claim(s)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (isLocked) StatusPill("Locked (${lockMins}m)", Color(0xFFFEE2E2), BadRed)
-                                StatusPill(
-                                    if (c.status == "ready") "ready (OTP active)" else c.status,
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.primary
-                                )
+                            if (competingCount > 1) {
+                                StatusPill("⚠ $competingCount competing", Color(0xFFFEE2E2), BadRed)
                             }
                         }
 
-                        // Claimant student profile photo verification card
-                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                AvatarCircle(name = claimant?.name ?: "Student", photoDataUri = claimant?.photo, size = 42.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(claimant?.name ?: "Student", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                    Text(
-                                        "${claimant?.roll ?: "No roll"}${claimant?.dept?.takeIf { d -> d.isNotBlank() }?.let { d -> " · $d" } ?: ""}${claimant?.year?.takeIf { y -> y.isNotBlank() }?.let { y -> " · $y" } ?: ""}",
-                                        fontSize = 11.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!claimant?.photo.isNullOrBlank()) {
-                                    StatusPill("Photo on file", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
+                        groupClaims.forEach { c ->
+                            val claimant = state.profiles.firstOrNull { it.uid == c.studentId }
+                            val ans = state.claimAnswers[c.studentId]?.get(c.id) ?: ClaimAnswer()
+                            val m1 = ans.a1.isNotBlank() && it?.a1?.isNotBlank() == true && ans.a1.trim().equals(it.a1.trim(), ignoreCase = true)
+                            val hasPriorLost = state.lostReports.any { l -> l.studentId == c.studentId }
+                            val nowMs = System.currentTimeMillis()
+                            val isLocked = c.lockedUntil > nowMs
+                            val lockMins = if (isLocked) maxOf(1L, (c.lockedUntil - nowMs + 59_999L) / 60_000L) else 0L
+                            val otherWon = hasWinner && c.status !in setOf("approved", "ready", "collected")
+                            val canDecline = c.status in setOf("requested", "in_person", "approved", "ready")
 
-                        if (c.status == "requested" && it != null) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Q1: ${it.q1.ifBlank { "Question 1" }}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Student: ${ans.a1}  |  Recorded: ${it.a1.ifBlank { "none" }} ${if (m1) "(Matches)" else ""}", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = if (m1) GoodGreen else MaterialTheme.colorScheme.onSurface)
-                                if (it.q2.isNotBlank()) {
-                                    Text("Q2: ${it.q2}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text("Student: ${ans.a2}  |  Recorded: ${it.a2.ifBlank { "none" }}", fontSize = 12.5.sp)
-                                }
-                            }
-                        }
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AvatarCircle(name = claimant?.name ?: "Student", photoDataUri = claimant?.photo, size = 40.dp)
+                                        Column(Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(claimant?.name ?: "Student", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                                if (hasPriorLost) StatusPill("Prior Lost Report", Color(0xFFDCFCE7), GoodGreen)
+                                            }
+                                            Text(
+                                                "${claimant?.roll ?: "No roll"}${claimant?.dept?.takeIf { d -> d.isNotBlank() }?.let { d -> " · $d" } ?: ""} · ${AppConstants.formatDateTimeDisplay(null, c.ts)}",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (isLocked) StatusPill("Locked (${lockMins}m)", Color(0xFFFEE2E2), BadRed)
+                                            StatusPill(
+                                                when (c.status) {
+                                                    "ready" -> "ready (OTP)"
+                                                    "in_person" -> "in-person proof"
+                                                    else -> c.status
+                                                },
+                                                when (c.status) {
+                                                    "rejected" -> Color(0xFFFEE2E2)
+                                                    "collected" -> Color(0xFFDCFCE7)
+                                                    else -> MaterialTheme.colorScheme.primaryContainer
+                                                },
+                                                when (c.status) {
+                                                    "rejected" -> BadRed
+                                                    "collected" -> GoodGreen
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                }
+                                            )
+                                        }
+                                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            when (c.status) {
-                                "requested" -> {
-                                    Button(onClick = { vm.updateClaimStatus(c, "approved") }) { Text("Approve") }
-                                    OutlinedButton(onClick = { vm.updateClaimStatus(c, "rejected") }) { Text("Reject") }
-                                }
-                                "approved" -> {
-                                    Button(onClick = { vm.updateClaimStatus(c, "ready") }) { Text("Mark ready for pickup") }
-                                }
-                                "ready" -> {
-                                    Button(onClick = { onOpenHandover(c) }) {
-                                        Text(if (isLocked) "Locked - View" else "Record handover")
+                                    if (c.status in setOf("requested", "in_person", "approved", "ready") && it != null) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)).padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("Q1: ${it.q1.ifBlank { "Question 1" }}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("Student: ${ans.a1}  |  Recorded: ${it.a1.ifBlank { "none" }} ${if (m1) "(Matches)" else ""}", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = if (m1) GoodGreen else MaterialTheme.colorScheme.onSurface)
+                                            if (it.q2.isNotBlank()) {
+                                                Text("Q2: ${it.q2}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("Student: ${ans.a2}  |  Recorded: ${it.a2.ifBlank { "none" }}", fontSize = 12.5.sp)
+                                            }
+                                        }
+                                    }
+
+                                    if (c.status == "rejected" && c.rejectReason.isNotBlank()) {
+                                        Text("Reason: ${c.rejectReason}", fontSize = 11.5.sp, color = BadRed)
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        when (c.status) {
+                                            "requested" -> {
+                                                Button(onClick = { vm.updateClaimStatus(c, "approved") }, enabled = !otherWon) { Text("Approve") }
+                                                OutlinedButton(onClick = { vm.updateClaimStatus(c, "in_person") }, enabled = !otherWon) { Text("In-Person") }
+                                            }
+                                            "in_person" -> {
+                                                Button(onClick = { vm.updateClaimStatus(c, "approved") }, enabled = !otherWon) { Text("Approve") }
+                                            }
+                                            "approved" -> {
+                                                Button(onClick = { vm.updateClaimStatus(c, "ready") }) { Text("Mark ready") }
+                                            }
+                                            "ready" -> {
+                                                Button(onClick = { onOpenHandover(c) }) {
+                                                    Text(if (isLocked) "Locked - View" else "Handover")
+                                                }
+                                            }
+                                        }
+                                        if (canDecline) {
+                                            OutlinedButton(
+                                                onClick = { vm.updateClaimStatus(c, "rejected") },
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BadRed)
+                                            ) { Text("Decline") }
+                                        }
                                     }
                                 }
                             }

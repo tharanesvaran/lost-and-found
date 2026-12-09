@@ -649,6 +649,23 @@ fun HandoverVerifyDialog(
             ) {
                 Text(if (busy) "Verifying..." else "Confirm handover", fontWeight = FontWeight.Bold)
             }
+
+            OutlinedButton(
+                onClick = {
+                    vm.updateClaimStatus(
+                        claim,
+                        "rejected",
+                        "Not identified as original owner during real-time desk verification."
+                    )
+                    onDismiss()
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = BadRed),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(44.dp)
+            ) {
+                Text("Decline (Not original owner)", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

@@ -219,8 +219,12 @@ fun BrowseFoundTab(
                 (q.isEmpty() || "${i.desc} ${i.cat} ${i.loc}".lowercase().contains(q))
         }
     }
-    val myClaims = remember(state.claims, state.authUser) {
-        state.claims.filter { it.studentId == state.authUser?.uid }.map { it.itemId }.toSet()
+    val myClaimsByItem = remember(state.claims, state.authUser) {
+        state.claims.filter { it.studentId == state.authUser?.uid }.associateBy { it.itemId }
+    }
+    val activeClaimCount = remember(state.claims, state.authUser) {
+        val activeSet = setOf("requested", "in_person", "approved", "ready")
+        state.claims.count { it.studentId == state.authUser?.uid && it.status in activeSet }
     }
     val myMatches = remember(state.myLostReports, avail) {
         CampusMatcher.findMatches(state.myLostReports.filter { it.status != "resolved" }, avail.filter { it.status == "unclaimed" })
@@ -242,6 +246,25 @@ fun BrowseFoundTab(
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        if (activeClaimCount >= AppConstants.MAX_ACTIVE_CLAIMS) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = WarnAmber)
+                        Text(
+                            "Active claim limit reached ($activeClaimCount/${AppConstants.MAX_ACTIVE_CLAIMS}). Wait for staff review before claiming another item.",
+                            color = Color(0xFF92400E),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
         }
         if (myMatches.isNotEmpty()) {
             item {
@@ -338,11 +361,14 @@ fun BrowseFoundTab(
                                 Text(AppConstants.formatDateTimeDisplay(item.date, item.foundAt), fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        val myClaim = myClaimsByItem[item.id]
                         when {
-                            item.id in myClaims -> StatusPill("You claimed this", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
+                            myClaim != null && myClaim.status == "rejected" -> StatusPill("Claim declined — visit office", Color(0xFFFEE2E2), BadRed)
+                            myClaim != null -> StatusPill("You claimed this", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
                             item.status == "claimed" -> itemStatusPill("claimed")
                             else -> Button(
                                 onClick = { onOpenClaim(item) },
+                                enabled = activeClaimCount < AppConstants.MAX_ACTIVE_CLAIMS,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) {
@@ -570,6 +596,7 @@ fun MyClaimsTab(state: AppUiState, vm: MainViewModel) {
                             }
                             when {
                                 c.status == "rejected" -> StatusPill("Not approved", Color(0xFFFEE2E2), BadRed)
+                                c.status == "in_person" -> StatusPill("In-person proof", Color(0xFFFEF3C7), WarnAmber)
                                 c.status == "collected" -> StatusPill("Collected", Color(0xFFDCFCE7), GoodGreen)
                                 isLocked -> StatusPill("Locked (${lockMins}m)", Color(0xFFFEE2E2), BadRed)
                             }
@@ -577,10 +604,20 @@ fun MyClaimsTab(state: AppUiState, vm: MainViewModel) {
 
                         if (c.status == "rejected") {
                             Text(
-                                "The verification answers did not match. Visit the admin office with your College ID card.",
+                                "${c.rejectReason.ifBlank { "The verification answers did not match." }} Visit the admin office with your College ID card.",
                                 fontSize = 12.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        } else if (c.status == "in_person") {
+                            Surface(color = Color(0xFFFEF3C7), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "In-Person Verification Needed: Multiple or close claims were received. Bring your College ID and physical proof (e.g. device unlock / serial / bill) to the admin office.",
+                                    color = Color(0xFF92400E),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         } else {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 steps.forEachIndexed { k, (_, label) ->

@@ -210,3 +210,66 @@ before insert or update on public.docs
 for each row
 execute function public.lf_protect_lost_resolution();
 
+-- 9. MULTIPLE-CLAIMING SAFEGUARDS
+-- Enforces: (a) max 1 claim attempt per student per item, (b) max 3 active claim requests per student,
+-- and (c) only 1 approved/ready/collected claim per item at a time.
+create or replace function public.lf_protect_claims()
+returns trigger as $$
+declare
+  v_item_id text;
+  v_student_id text;
+  v_status text;
+  v_active_cnt integer;
+begin
+  if new.col <> 'claims' then
+    return new;
+  end if;
+
+  v_item_id := coalesce(new.data->>'itemId', '');
+  v_student_id := coalesce(new.data->>'studentId', '');
+  v_status := coalesce(new.data->>'status', 'requested');
+
+  if tg_op = 'INSERT' then
+    if exists (
+      select 1 from public.docs
+      where col = 'claims'
+        and data->>'itemId' = v_item_id
+        and data->>'studentId' = v_student_id
+    ) then
+      raise exception 'You have already submitted a claim for this item.';
+    end if;
+
+    select count(*) into v_active_cnt
+    from public.docs
+    where col = 'claims'
+      and data->>'studentId' = v_student_id
+      and coalesce(data->>'status', 'requested') in ('requested', 'in_person', 'approved', 'ready');
+
+    if v_active_cnt >= 3 then
+      raise exception 'You have reached the maximum limit of 3 active claim requests.';
+    end if;
+  end if;
+
+  if v_status in ('approved', 'ready', 'collected') then
+    if exists (
+      select 1 from public.docs
+      where col = 'claims'
+        and id <> new.id
+        and data->>'itemId' = v_item_id
+        and coalesce(data->>'status', '') in ('approved', 'ready', 'collected')
+    ) then
+      raise exception 'Another claim is already approved or collected for this item.';
+    end if;
+  end if;
+
+  return new;
+end;
+$$ language plpgsql security definer;
+
+drop trigger if exists tr_protect_claims on public.docs;
+create trigger tr_protect_claims
+before insert or update on public.docs
+for each row
+execute function public.lf_protect_claims();
+
+

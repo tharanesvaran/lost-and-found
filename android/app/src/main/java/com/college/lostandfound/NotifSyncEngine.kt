@@ -213,7 +213,8 @@ object SupabaseParsers {
         handoverCode = if (d.isNull("handoverCode")) null else d.optString("handoverCode").takeIf { it.isNotBlank() },
         failedAttempts = d.optInt("failedAttempts", 0),
         lockedUntil = d.optLong("lockedUntil", 0L),
-        codeCreatedAt = d.optLong("codeCreatedAt", 0L)
+        codeCreatedAt = d.optLong("codeCreatedAt", 0L),
+        rejectReason = d.optString("rejectReason")
     )
 
     fun parseAllAnswers(docs: List<RawDoc>): Map<String, Map<String, ClaimAnswer>> {
@@ -306,9 +307,15 @@ object NotifEvaluator {
             isAlert = false,
             targetTab = "myclaims"
         )
+        "in_person" -> PendingAppNotification(
+            "In-Person Verification Needed",
+            "Please visit the admin office with your College ID and physical proof for \"${c.itemDesc}\".",
+            isAlert = true,
+            targetTab = "myclaims"
+        )
         "rejected" -> PendingAppNotification(
             "Claim Not Approved",
-            "Verification answers for \"${c.itemDesc}\" did not match.",
+            c.rejectReason.ifBlank { "Verification answers for \"${c.itemDesc}\" did not match." },
             isAlert = true,
             targetTab = "myclaims"
         )

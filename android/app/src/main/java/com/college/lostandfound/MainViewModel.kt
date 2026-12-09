@@ -491,9 +491,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun submitClaim(item: FoundItem, ans1: String, ans2: String) {
         val uid = _ui.value.authUser?.uid ?: return
-        val dup = _ui.value.claims.any { it.itemId == item.id && it.studentId == uid && it.status != "rejected" }
-        if (dup) {
-            showToast("You already claimed this item.")
+        val alreadyClaimed = _ui.value.claims.any { it.itemId == item.id && it.studentId == uid }
+        if (alreadyClaimed) {
+            showToast("You already submitted a claim for this item. Visit the admin office if needed.")
+            return
+        }
+        val activeStatuses = setOf("requested", "in_person", "approved", "ready")
+        val activeCount = _ui.value.claims.count { it.studentId == uid && it.status in activeStatuses }
+        if (activeCount >= AppConstants.MAX_ACTIVE_CLAIMS) {
+            showToast("Limit reached: maximum ${AppConstants.MAX_ACTIVE_CLAIMS} active claim requests allowed.")
             return
         }
         viewModelScope.launch {
@@ -797,7 +803,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateClaimStatus(claim: ClaimItem, nextStatus: String) {
+    fun updateClaimStatus(claim: ClaimItem, nextStatus: String, rejectReason: String? = null) {
+        if ((nextStatus == "approved" || nextStatus == "ready") && _ui.value.claims.any {
+                it.itemId == claim.itemId && it.id != claim.id && it.status in setOf("approved", "ready", "collected")
+            }
+        ) {
+            showToast("Another claim is already approved for this item. Decline it first to switch.")
+            return
+        }
         viewModelScope.launch {
             try {
                 val patch = JSONObject().put("status", nextStatus)
@@ -808,6 +821,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .put("lockedUntil", 0L)
                         .put("codeCreatedAt", System.currentTimeMillis())
                 }
+                if (nextStatus == "rejected") {
+                    patch.put("handoverCode", JSONObject.NULL)
+                        .put("failedAttempts", 0)
+                        .put("lockedUntil", 0L)
+                        .put("rejectReason", rejectReason ?: "Not verified as original owner during staff review.")
+                }
                 api.updateDoc("claims", claim.id, patch)
 
                 if (nextStatus == "approved" || nextStatus == "ready") {
@@ -816,9 +835,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (privItem != null && !privItem.sensitive) {
                         try { api.updateDoc("items", claim.itemId, JSONObject().put("status", "claimed")) } catch (_: Exception) { }
                     }
+                    // Auto-reject competing requested/in_person claims for this same item
+                    val competing = _ui.value.claims.filter {
+                        it.itemId == claim.itemId && it.id != claim.id && (it.status == "requested" || it.status == "in_person")
+                    }
+                    for (other in competing) {
+                        try {
+                            api.updateDoc(
+                                "claims",
+                                other.id,
+                                JSONObject()
+                                    .put("status", "rejected")
+                                    .put("rejectReason", "Another claimant was verified for this item.")
+                            )
+                        } catch (_: Exception) { }
+                    }
                 } else if (nextStatus == "rejected") {
                     val otherActive = _ui.value.claims.any {
-                        it.itemId == claim.itemId && it.id != claim.id && (it.status == "approved" || it.status == "ready")
+                        it.itemId == claim.itemId && it.id != claim.id && it.status in setOf("approved", "ready", "collected")
                     }
                     if (!otherActive) {
                         api.updateDoc("itemPrivate", claim.itemId, JSONObject().put("status", "unclaimed"))
@@ -828,7 +862,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                showToast("Claim $nextStatus")
+                showToast(
+                    when (nextStatus) {
+                        "in_person" -> "Held for in-person proof"
+                        "rejected" -> "Claim declined"
+                        else -> "Claim $nextStatus"
+                    }
+                )
                 refreshNow(silent = true)
             } catch (e: Exception) {
                 showToast("Could not update claim: ${e.message ?: "error"}")
@@ -921,6 +961,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .put("failedAttempts", 0)
             .put("lockedUntil", 0L)
         api.updateDoc("claims", claim.id, burnPatch)
+
+        val competing = _ui.value.claims.filter {
+            it.itemId == claim.itemId && it.id != claim.id && (it.status == "requested" || it.status == "in_person")
+        }
+        for (other in competing) {
+            try {
+                api.updateDoc(
+                    "claims",
+                    other.id,
+                    JSONObject().put("status", "rejected").put("rejectReason", "Item handed over to verified owner.")
+                )
+            } catch (_: Exception) { }
+        }
 
         val item = _ui.value.privItems.firstOrNull { it.id == claim.itemId }
         api.updateDoc("itemPrivate", claim.itemId, JSONObject().put("status", "returned"))

@@ -420,6 +420,7 @@ const ZONES=[
 ];
 const zoneAt=(x,y)=>(ZONES.find(z=>x>=z[1]&&x<=z[1]+z[3]&&y>=z[2]&&y<=z[2]+z[4])||['Campus grounds'])[0];
 const STEPS=[['requested','Requested'],['approved','Approved'],['ready','Ready'],['collected','Collected']];
+const MAX_ACTIVE_CLAIMS=3, ACTIVE_CLAIM_STATUSES=new Set(['requested','in_person','approved','ready']);
 
 /* ---------- toast / fx / modal ---------- */
 function toast(t){const el=document.createElement('div');el.className='toast';el.textContent=t;$('#toasts').append(el);setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),400)},2600)}
@@ -1109,12 +1110,12 @@ function drawBrowseItems(){
   const avail=S.items.filter(i=>i.status==='unclaimed'||i.status==='claimed').sort((a,b)=>b.foundAt-a.foundAt);
   const q=(S.q||'').toLowerCase().trim();
   const list=avail.filter(i=>(S.filter==='all'||i.cat===S.filter)&&(!q||(i.desc+i.cat+i.loc).toLowerCase().includes(q)));
-  const mine=new Set(S.claims.filter(c=>c.studentId===S.me.id).map(c=>c.itemId));
+  const myByItem=new Map(S.claims.filter(c=>c.studentId===S.me.id).map(c=>[c.itemId,c]));
   const el=$('#browse-items');
   if(!el)return;
-  el.innerHTML=list.length?`<div class="items">${list.map((i,n)=>`<article class="card tilt rise" style="--i:${Math.min(n,10)}"><div class="row"><div class="ic">${ic(catIcon(i.cat))}</div><div class="grow"><b>${esc(i.desc)}</b><div class="meta"><span>${esc(i.cat)}</span></div></div></div>
+  el.innerHTML=list.length?`<div class="items">${list.map((i,n)=>{const mc=myByItem.get(i.id);return `<article class="card tilt rise" style="--i:${Math.min(n,10)}"><div class="row"><div class="ic">${ic(catIcon(i.cat))}</div><div class="grow"><b>${esc(i.desc)}</b><div class="meta"><span>${esc(i.cat)}</span></div></div></div>
     <div class="meta" style="margin:12px 0"><span>${ic('pin')}${esc(i.loc)}</span><span>${ic('clock')}${fmtDate(i.date||i.foundAt)}</span></div>
-    ${mine.has(i.id)?'<span class="pill p-new">You claimed this</span>':i.status==='claimed'?pill('claimed'):`<button class="btn sm" data-claim="${i.id}">This is mine</button>`}</article>`).join('')}</div>`
+    ${mc?(mc.status==='rejected'?'<span class="pill p-expired">Claim declined — visit office</span>':'<span class="pill p-new">You claimed this</span>'):i.status==='claimed'?pill('claimed'):`<button class="btn sm" data-claim="${i.id}">This is mine</button>`}</article>`}).join('')}</div>`
    :empty('box','Nothing here yet','No unclaimed items match. If you lost something, file a lost report so we can match it.');
   $$('[data-claim]',el).forEach(b=>b.onclick=()=>claimModal(b.dataset.claim));
 }
@@ -1123,8 +1124,10 @@ VIEWS.browse=()=>{
   const avail=S.items.filter(i=>i.status==='unclaimed'||i.status==='claimed').sort((a,b)=>b.foundAt-a.foundAt);
   const wk=avail.filter(i=>now()-i.foundAt<7*DAY).length;
   const myMatches=(S.role==='student')?getStudentMatches():[];
+  const myActiveCount=S.claims.filter(c=>c.studentId===S.me.id&&ACTIVE_CLAIM_STATUSES.has(c.status)).length;
   return head('Found items',`Hello ${esc((S.profile?.name||S.me.name||'').split(' ')[0])}. Spot yours? Tap "This is mine".`)+
    (myMatches.length?`<div class="banner rise" style="background:var(--brand-soft);border-color:var(--brand);color:var(--brand);cursor:pointer;margin-bottom:12px" onclick="S.view='matches';draw(true)">${ic('spark')}<b>${myMatches.length} matching found item${myMatches.length>1?'s':''}</b> detected for your lost report! Tap to view &amp; claim.</div>`:'')+
+   (myActiveCount>=MAX_ACTIVE_CLAIMS?`<div class="warn rise" style="margin-bottom:12px">${ic('lock')}Active claim limit reached (<b>${myActiveCount}/${MAX_ACTIVE_CLAIMS}</b>). Wait for staff review before claiming another item.</div>`:'')+
    (wk?`<div class="banner rise">${ic('spark')}${wk} new item${wk>1?'s':''} handed in this week.</div>`:'')+
    `<p class="hint rise" style="margin-bottom:10px">Found something? Hand it to the admin office. When it reaches its owner it is added to your history.</p><div class="row rise" style="margin-bottom:12px"><input class="in" id="q" placeholder="Search by item or place" value="${esc(S.q)}" style="max-width:420px"></div>
    <div class="chips rise">${['all',...new Set(avail.map(i=>i.cat))].map(c=>`<button class="chip ${S.filter===c?'on':''}" data-c="${esc(c)}">${c==='all'?'All':esc(c)}</button>`).join('')}</div>
@@ -1160,7 +1163,11 @@ function claimModal(id){const it=S.items.find(i=>i.id===id);if(!it)return;
     };
     $('#a1',s)&&$('#a1',s).addEventListener('input',onType);
     $('#a2',s)&&$('#a2',s).addEventListener('input',onType);
-    $('#cf',s).onsubmit=async e=>{e.preventDefault();const dup=S.claims.some(c=>c.itemId===id&&c.studentId===S.me.id&&c.status!=='rejected');if(dup){toast('You already claimed this item');return close()}
+    $('#cf',s).onsubmit=async e=>{e.preventDefault();
+      const prior=S.claims.some(c=>c.itemId===id&&c.studentId===S.me.id);
+      if(prior){toast('You already submitted a claim for this item. Visit the admin office if needed.');return close()}
+      const activeCnt=S.claims.filter(c=>c.studentId===S.me.id&&ACTIVE_CLAIM_STATUSES.has(c.status)).length;
+      if(activeCnt>=MAX_ACTIVE_CLAIMS){toast(`Limit reached: maximum ${MAX_ACTIVE_CLAIMS} active claim requests allowed.`);return close()}
       const cid=S.db.collection('claims').doc().id;
       try{await S.db.collection('claims').doc(cid).set({itemId:id,itemDesc:it.desc,cat:it.cat,studentId:S.me.id,status:'requested',ts:now()});
         await putMap('claimAnswers',S.me.id,cid,{a1:$('#a1',s).value,a2:$('#a2',s)?.value||''});
@@ -1182,9 +1189,11 @@ VIEWS.myclaims=()=>{
     const rawCode=c.handoverCode||'';
     const formattedCode=rawCode?(rawCode.slice(0,3)+' '+rawCode.slice(3)):'------';
 
-    return `<article class="card rise"><div class="row"><div class="ic">${ic(catIcon(c.cat))}</div><div class="grow"><b>${esc(c.itemDesc)}</b><div class="meta"><span>Requested ${fmtDate(c.ts)}</span></div></div>${c.status==='rejected'?'<span class="pill p-expired">Not approved</span>':c.status==='collected'?'<span class="pill p-returned">Collected</span>':isLocked?`<span class="pill p-expired">${ic('lock')} Locked (${lockMins}m)</span>`:''}</div>
+    return `<article class="card rise"><div class="row"><div class="ic">${ic(catIcon(c.cat))}</div><div class="grow"><b>${esc(c.itemDesc)}</b><div class="meta"><span>Requested ${fmtDate(c.ts)}</span></div></div>${c.status==='rejected'?'<span class="pill p-expired">Not approved</span>':c.status==='in_person'?'<span class="pill p-claimed">In-person proof</span>':c.status==='collected'?'<span class="pill p-returned">Collected</span>':isLocked?`<span class="pill p-expired">${ic('lock')} Locked (${lockMins}m)</span>`:''}</div>
     ${c.status==='rejected'
-      ?'<p class="hint" style="margin-top:12px">The verification answers did not match. Visit the admin office with your college ID to discuss.</p>'
+      ?`<p class="hint" style="margin-top:12px">${esc(c.rejectReason||'The verification answers did not match.')} Visit the admin office with your college ID to discuss.</p>`
+      :c.status==='in_person'
+        ?`<div class="warn" style="margin-top:12px">${ic('shield')} <b>In-Person Verification Needed:</b> Multiple or close claims were received. Bring your College ID and physical proof (e.g. unlock device / serial / bill) to the admin office.</div>`
       :`<div class="tl">${STEPS.map((s,k)=>`<div class="s ${k<=idx?'done':''} ${k===idx&&idx<3?'now':''}"><i>${k<=idx?ic('check'):''}</i>${s[1]}</div>`).join('')}</div>${c.status==='ready'?`
         ${isLocked?`<div class="banner rise" style="margin:16px 0 0;background:var(--bad-soft);border-color:var(--bad);color:var(--bad)">${ic('lock')}<b>Security Alert:</b> 3 incorrect handover codes were entered for this item. This claim is locked for <b>${lockMins} more minute${lockMins>1?'s':''}</b> (until ${new Date(c.lockedUntil).toLocaleTimeString('en-IN',{timeStyle:'short'})}) to protect your property. Please ensure only you present this code to staff.</div>`:''}
         <div class="card rise" style="margin:14px 0 0;background:var(--surface2);border:2px dashed var(--brand);padding:18px;text-align:center;border-radius:18px">
@@ -1726,25 +1735,64 @@ AFTER.add=()=>{const sync=()=>{const c=$('#ac').value,v=VALUABLES.includes(c),s=
     try{await S.db.collection('itemPrivate').doc(id).set(priv);if(!sens)await S.db.collection('items').doc(id).set({...base,q1:priv.q1,q2:priv.q2});
       S.prefill=null;confetti();toast('Item logged');S.view='dash';draw()}catch(err){$('#lerr').textContent='Could not save the item.'}}};
 
-VIEWS.claims=()=>{const l=S.claims.slice().sort((a,b)=>b.ts-a.ts);
-  return head('Claims','Check answers, then move each claim along.')+(l.length?`<div class="list">${l.map(c=>{const a=(S.answers.find(x=>x.id===c.studentId)||{})[c.id]||{},it=S.priv.find(i=>i.id===c.itemId)||{};const m1=a.a1&&it.a1&&a.a1.trim().toLowerCase()===it.a1.trim().toLowerCase();
-   const claimant=who(c);
-   const isLocked=c.lockedUntil && now()<c.lockedUntil;
-   const lockMins=isLocked?Math.max(1,Math.ceil((c.lockedUntil-now())/60000)):0;
-   const nxt={requested:['approved','Approve'],approved:['ready','Mark ready for pickup'],ready:['collected','Record handover']}[c.status];
-   return `<article class="card rise"><div class="row"><div class="ic">${ic(catIcon(c.cat))}</div><div class="grow"><b>${esc(c.itemDesc)}</b><div class="meta"><span>${fmtDate(c.ts)}</span><span>${ic('box')}${esc(it.storage||'')}</span></div></div><div class="row" style="gap:6px">${isLocked?`<span class="pill p-expired" style="display:inline-flex;align-items:center;gap:4px">${ic('lock')} Locked (${lockMins}m)</span>`:''}<span class="pill ${c.status==='collected'?'p-returned':c.status==='rejected'?'p-expired':c.status==='ready'?'p-new':'p-claimed'}">${c.status==='ready'?'ready (code active)':c.status}</span></div></div>
-   <div class="row" style="gap:10px;margin-top:10px;padding:9px 12px;background:var(--surface2);border-radius:12px">
-     ${avHtml(claimant,38,15)}
-     <div class="grow" style="min-width:0">
-       <b style="font-size:13.5px;display:block">${esc(claimant.name||'Student')}</b>
-       <div class="hint" style="font-size:12px">${esc(claimant.roll||'No roll no.')}${claimant.dept?' · '+esc(claimant.dept):''}${claimant.year?' · '+esc(claimant.year):''}</div>
-     </div>
-     ${claimant.photo?`<span class="pill p-new" style="font-size:11px">${ic('cam')} Photo on file</span>`:''}
-   </div>
-   ${c.status==='requested'?`<div class="cmp"><div><small>${esc(it.q1||'Question 1')}</small>Student: <b>${esc(a.a1||'')}</b></div><div><small>Recorded answer</small><b class="${m1?'ok':'no'}">${esc(it.a1||'none')}</b> ${m1?'(matches)':'(differs)'}</div>${it.q2?`<div><small>${esc(it.q2)}</small>Student: <b>${esc(a.a2||'')}</b></div><div><small>Recorded answer</small><b>${esc(it.a2||'none')}</b></div>`:''}</div>`:''}
-   <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">${nxt?`<button class="btn sm" data-act="${c.id}" data-to="${nxt[0]}">${isLocked?'Locked - View':nxt[1]}</button>`:''}${c.status==='requested'?`<button class="btn ghost sm" data-act="${c.id}" data-to="rejected">Reject</button>`:''}</div></article>`}).join('')}</div>`:empty('check','No claims yet','Claims appear here when students tap "This is mine".'))};
-AFTER.claims=()=>$$('[data-act]').forEach(b=>b.onclick=()=>{const c=S.claims.find(x=>x.id===b.dataset.act),to=b.dataset.to;if(to==='collected')return handoverModal(c);setClaim(c,to)});
+VIEWS.claims=()=>{
+  const sorted=S.claims.slice().sort((a,b)=>b.ts-a.ts);
+  const groups=[];const byItem=new Map();
+  sorted.forEach(c=>{if(!byItem.has(c.itemId)){const g={itemId:c.itemId,claims:[]};byItem.set(c.itemId,g);groups.push(g);}byItem.get(c.itemId).claims.push(c);});
+  const renderSingle=(c,it,hasWinner)=>{
+    const a=(S.answers.find(x=>x.id===c.studentId)||{})[c.id]||{};
+    const m1=a.a1&&it.a1&&a.a1.trim().toLowerCase()===it.a1.trim().toLowerCase();
+    const claimant=who(c);
+    const hasLost=(S.lost||[]).some(l=>l.studentId===c.studentId);
+    const isLocked=c.lockedUntil && now()<c.lockedUntil;
+    const lockMins=isLocked?Math.max(1,Math.ceil((c.lockedUntil-now())/60000)):0;
+    const canDecline=['requested','in_person','approved','ready'].includes(c.status);
+    const pillCls=c.status==='collected'?'p-returned':c.status==='rejected'?'p-expired':c.status==='ready'?'p-new':'p-claimed';
+    const statusLbl=c.status==='ready'?'ready (code active)':c.status==='in_person'?'in-person proof':c.status;
+    return `<div style="padding:12px;border-radius:14px;background:var(--surface2);border:1px solid var(--line);display:grid;gap:10px">
+      <div class="row" style="gap:10px;align-items:center">
+        ${avHtml(claimant,38,15)}
+        <div class="grow" style="min-width:0">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <b style="font-size:13.5px">${esc(claimant.name||'Student')}</b>
+            ${hasLost?'<span class="pill p-new" style="font-size:10.5px">Prior Lost Report</span>':''}
+            ${claimant.photo?`<span class="pill p-new" style="font-size:10.5px">${ic('cam')} Photo</span>`:''}
+          </div>
+          <div class="hint" style="font-size:12px">${esc(claimant.roll||'No roll no.')}${claimant.dept?' · '+esc(claimant.dept):''}${claimant.year?' · '+esc(claimant.year):''} · ${fmtDate(c.ts)}</div>
+        </div>
+        <div class="row" style="gap:6px">${isLocked?`<span class="pill p-expired" style="font-size:11px">${ic('lock')} ${lockMins}m</span>`:''}<span class="pill ${pillCls}">${statusLbl}</span></div>
+      </div>
+      ${['requested','in_person','approved','ready'].includes(c.status)?`<div class="cmp"><div><small>${esc(it.q1||'Question 1')}</small>Student: <b>${esc(a.a1||'')}</b></div><div><small>Recorded answer</small><b class="${m1?'ok':'no'}">${esc(it.a1||'none')}</b> ${m1?'(matches)':'(differs)'}</div>${it.q2?`<div><small>${esc(it.q2)}</small>Student: <b>${esc(a.a2||'')}</b></div><div><small>Recorded answer</small><b>${esc(it.a2||'none')}</b></div>`:''}</div>`:''}
+      ${c.status==='rejected'&&c.rejectReason?`<div class="hint" style="font-size:12px">Reason: ${esc(c.rejectReason)}</div>`:''}
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        ${c.status==='requested'?`<button class="btn sm" data-act="${c.id}" data-to="approved" ${hasWinner?'disabled':''}>Approve</button><button class="btn ghost sm" data-act="${c.id}" data-to="in_person" ${hasWinner?'disabled':''}>Hold: In-Person Proof</button>`:''}
+        ${c.status==='in_person'?`<button class="btn sm" data-act="${c.id}" data-to="approved" ${hasWinner?'disabled':''}>Approve</button>`:''}
+        ${c.status==='approved'?`<button class="btn sm" data-act="${c.id}" data-to="ready">Mark ready for pickup</button>`:''}
+        ${c.status==='ready'?`<button class="btn sm" data-act="${c.id}" data-to="collected">${isLocked?'Locked - View':'Record handover'}</button>`:''}
+        ${canDecline?`<button class="btn ghost sm" style="color:var(--bad);border-color:var(--bad)" data-act="${c.id}" data-to="rejected">Decline</button>`:''}
+      </div>
+    </div>`;
+  };
+  return head('Claims','Compare competing claims side-by-side, verify identity, or decline before handover.')+(groups.length?`<div class="list">${groups.map(g=>{
+    const first=g.claims[0],it=S.priv.find(i=>i.id===g.itemId)||{};
+    const competingCnt=g.claims.filter(x=>x.status!=='rejected').length;
+    const hasWinner=g.claims.some(x=>['approved','ready','collected'].includes(x.status));
+    return `<article class="card rise">
+      <div class="row" style="margin-bottom:10px">
+        <div class="ic">${ic(catIcon(first.cat))}</div>
+        <div class="grow"><b>${esc(first.itemDesc)}</b><div class="meta"><span>${ic('box')}${esc(it.storage||'Admin Office')}</span><span>${g.claims.length} claim${g.claims.length>1?'s':''}</span></div></div>
+        ${competingCnt>1?`<span class="pill p-claimed" style="background:var(--bad-soft);color:var(--bad)">⚠ ${competingCnt} competing claims</span>`:''}
+      </div>
+      <div style="display:grid;gap:10px;${g.claims.length>1?'grid-template-columns:repeat(auto-fit,minmax(290px,1fr))':''}">
+        ${g.claims.map(c=>renderSingle(c,it,hasWinner&&!['approved','ready','collected'].includes(c.status))).join('')}
+      </div>
+    </article>`;
+  }).join('')}</div>`:empty('check','No claims yet','Claims appear here when students tap "This is mine".'))};
+AFTER.claims=()=>$$('[data-act]').forEach(b=>b.onclick=()=>{const c=S.claims.find(x=>x.id===b.dataset.act),to=b.dataset.to;if(!c)return;if(to==='collected')return handoverModal(c);setClaim(c,to)});
 async function setClaim(c,to){
+  if((to==='approved'||to==='ready')&&S.claims.some(x=>x.itemId===c.itemId&&x.id!==c.id&&['approved','ready','collected'].includes(x.status))){
+    return toast('Another claim is already approved for this item. Decline it first to switch.');
+  }
   const updates={status:to};
   if((to==='approved'||to==='ready')&&!c.handoverCode){
     updates.handoverCode=String(Math.floor(100000+Math.random()*900000));
@@ -1752,10 +1800,24 @@ async function setClaim(c,to){
     updates.lockedUntil=0;
     updates.codeCreatedAt=now();
   }
+  if(to==='rejected'){
+    updates.handoverCode=null;
+    updates.failedAttempts=0;
+    updates.lockedUntil=0;
+    updates.rejectReason=c._rejectReason||'Not verified as original owner during staff review.';
+  }
   await S.db.collection('claims').doc(c.id).update(updates);
-  if(to==='approved'||to==='ready')await updItem(c.itemId,{status:'claimed'});
-  if(to==='rejected'&&!S.claims.some(x=>x.itemId===c.itemId&&x.id!==c.id&&['approved','ready'].includes(x.status)))await updItem(c.itemId,{status:'unclaimed'});
-  toast('Claim '+to);
+  if(to==='approved'||to==='ready'){
+    await updItem(c.itemId,{status:'claimed'});
+    const others=S.claims.filter(x=>x.itemId===c.itemId&&x.id!==c.id&&(x.status==='requested'||x.status==='in_person'));
+    for(const o of others){
+      await S.db.collection('claims').doc(o.id).update({status:'rejected',rejectReason:'Another claimant was verified for this item.'}).catch(()=>{});
+    }
+  }
+  if(to==='rejected'&&!S.claims.some(x=>x.itemId===c.itemId&&x.id!==c.id&&['approved','ready','collected'].includes(x.status))){
+    await updItem(c.itemId,{status:'unclaimed'});
+  }
+  toast(to==='in_person'?'Held for in-person proof':to==='rejected'?'Claim declined':'Claim '+to);
 }
 const returnFor=c=>{const it=S.priv.find(i=>i.id===c.itemId);if(!it||!it.finderUid||it.returnLogged||it.pointsAwarded||it.finderUid===c.studentId)return null;return{uid:it.finderUid,name:(S.profiles.find(p=>p.uid===it.finderUid)||{}).name||it.finder,it}};
 async function logReturn(c){const r=returnFor(c);if(!r)return;const ref=S.db.collection('returns').doc(r.uid),d=await ref.get(),o=d.exists?d.data():{count:0};
@@ -1800,8 +1862,20 @@ function handoverModal(c){
       <div class="msg-bad" id="herr" style="font-size:13px;font-weight:600"></div>
 
       <label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" id="hid" required ${isLocked?'disabled':''}> College ID card checked against the student</label>
-      <button class="btn" id="cfmHandoverBtn" ${isLocked?'disabled':''}>Confirm handover</button>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" id="cfmHandoverBtn" ${isLocked?'disabled':''}>Confirm handover</button>
+        <button type="button" class="btn ghost" id="declineHandoverBtn" style="color:var(--bad);border-color:var(--bad)">Decline (Not original owner)</button>
+      </div>
     </form>`,(s,close)=>{
+      const decBtn=$('#declineHandoverBtn',s);
+      if(decBtn){
+        decBtn.onclick=async()=>{
+          decBtn.disabled=true;
+          decBtn.textContent='Declining...';
+          await setClaim({...curClaim,_rejectReason:'Not identified as original owner during real-time desk verification.'},'rejected');
+          close();
+        };
+      }
       if(isLocked&&S.isManager){
         const ub=$('#mgrUnlockBtn',s);
         if(ub){
@@ -1861,6 +1935,8 @@ function handoverModal(c){
         
         // Burn the code permanently
         await S.db.collection('claims').doc(fresh.id).update({status:'collected',handoverCode:null,codeBurnedAt:now(),failedAttempts:0,lockedUntil:0});
+        const rem=S.claims.filter(x=>x.itemId===fresh.itemId&&x.id!==fresh.id&&(x.status==='requested'||x.status==='in_person'));
+        for(const o of rem){await S.db.collection('claims').doc(o.id).update({status:'rejected',rejectReason:'Item handed over to verified owner.'}).catch(()=>{})}
         await updItem(fresh.itemId,{status:'returned'});
         try{await logReturn(fresh)}catch(e){console.error(e)}
         close();
@@ -2540,8 +2616,10 @@ function notifyStudentClaimStatus(c){
     sendNotification('Ready for Pickup!',`"${c.itemDesc}" is ready at the admin office${codeTxt}. Bring your College ID.`,navMy,'match');
   }else if(c.status==='collected'){
     sendNotification('Item Collected!',`Handover completed for "${c.itemDesc}". Glad you got it back!`,navMy,'match');
+  }else if(c.status==='in_person'){
+    sendNotification('In-Person Verification Needed',`Please visit the admin office with your College ID and physical proof for "${c.itemDesc}".`,navMy,'alert');
   }else if(c.status==='rejected'){
-    sendNotification('Claim Not Approved',`Your verification answers for "${c.itemDesc}" did not match. Visit the admin office with your College ID.`,navMy,'alert');
+    sendNotification('Claim Not Approved',c.rejectReason||`Your verification answers for "${c.itemDesc}" did not match. Visit the admin office with your College ID.`,navMy,'alert');
   }else{
     sendNotification('Claim Status Updated',`"${c.itemDesc}" status changed to ${c.status}.`,navMy,'alert');
   }

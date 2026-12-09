@@ -87,7 +87,8 @@ data class ClaimItem(
     val handoverCode: String? = null,
     val failedAttempts: Int = 0,
     val lockedUntil: Long = 0L,
-    val codeCreatedAt: Long = 0L
+    val codeCreatedAt: Long = 0L,
+    val rejectReason: String = ""
 )
 
 data class ClaimAnswer(
@@ -150,6 +151,7 @@ data class InAppBannerData(
 object AppConstants {
     const val PRIMARY_MANAGER_EMAIL = "tharanesvaran07@gmail.com"
     const val DAY_MS = 86_400_000L
+    const val MAX_ACTIVE_CLAIMS = 3
 
     val CATEGORIES = listOf(
         "Phone", "Wallet", "Laptop", "Keys", "Bag", "Water bottle",
