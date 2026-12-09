@@ -1,7 +1,9 @@
 package com.college.lostandfound
 
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -146,5 +148,33 @@ object MediaUtils {
             FileOutputStream(outFile).use { it.write(bytes) }
             return "Saved to Downloads/$fileName"
         }
+    }
+
+    /**
+     * Opens the device's default SMS/Messages app pre-filled with the recipient phone number
+     * and ready-to-send message body (no SEND_SMS runtime permission needed).
+     */
+    fun openSmsComposer(context: Context, phone: String, message: String): Pair<Boolean, String> {
+        val cleaned = phone.trim().filter { it.isDigit() || it == '+' }
+        if (cleaned.isBlank()) {
+            return Pair(false, "No phone number available for this student.")
+        }
+        val schemes = listOf("smsto:", "sms:")
+        for (scheme in schemes) {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("$scheme${Uri.encode(cleaned)}")).apply {
+                putExtra("sms_body", message)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            try {
+                context.startActivity(intent)
+                return Pair(true, "Opened SMS app")
+            } catch (_: ActivityNotFoundException) {
+            } catch (e: Exception) {
+                return Pair(false, e.message ?: "Could not open SMS app")
+            }
+        }
+        return Pair(false, "No SMS app found on this device.")
     }
 }

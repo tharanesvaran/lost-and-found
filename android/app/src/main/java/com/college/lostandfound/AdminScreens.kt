@@ -1,6 +1,9 @@
 package com.college.lostandfound
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -305,6 +309,7 @@ fun AdminClaimsTab(
     vm: MainViewModel,
     onOpenHandover: (ClaimItem) -> Unit
 ) {
+    val ctx = LocalContext.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -434,6 +439,29 @@ fun AdminClaimsTab(
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = BadRed)
                                             ) { Text("Decline") }
                                         }
+                                        val stuPhone = claimant?.phone.orEmpty()
+                                        if (stuPhone.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val msg = when (c.status) {
+                                                        "ready" -> {
+                                                            val otpTxt = c.handoverCode?.takeIf { code -> code.length == 6 }
+                                                                ?.let { code -> " (Code: ${code.substring(0, 3)} ${code.substring(3)})" } ?: ""
+                                                            "Lost & Found: Hi ${claimant?.name ?: "Student"}, your claim for \"${c.itemDesc}\" is ready for pickup at the Admin Office$otpTxt. Bring your College ID."
+                                                        }
+                                                        "in_person" -> "Lost & Found: Hi ${claimant?.name ?: "Student"}, please visit the Admin Office with your College ID and physical proof to verify \"${c.itemDesc}\"."
+                                                        "approved" -> "Lost & Found: Hi ${claimant?.name ?: "Student"}, your claim for \"${c.itemDesc}\" is approved. Wait for pickup confirmation."
+                                                        else -> "Lost & Found: Hi ${claimant?.name ?: "Student"}, update regarding your claim for \"${c.itemDesc}\"."
+                                                    }
+                                                    launchSmsComposer(ctx, stuPhone, msg)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("SMS", fontSize = 12.sp)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -447,6 +475,7 @@ fun AdminClaimsTab(
 
 @Composable
 fun AdminMatchesTab(state: AppUiState) {
+    val ctx = LocalContext.current
     val openLost = remember(state.lostReports) { state.lostReports.filter { it.status != "resolved" } }
     val unclaimed = remember(state.privItems) { state.privItems.filter { it.status == "unclaimed" } }
     val matches = remember(openLost, unclaimed) { CampusMatcher.findMatches(openLost, unclaimed) }
@@ -484,6 +513,23 @@ fun AdminMatchesTab(state: AppUiState) {
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Only the student who posted this lost report can mark it resolved.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        val stuPhone = grp.lost.phone.ifBlank {
+                            state.profiles.firstOrNull { it.uid == grp.lost.studentId }?.phone.orEmpty()
+                        }
+                        if (stuPhone.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val stuName = grp.lost.name.ifBlank { "Student" }
+                                    val msg = "Lost & Found: Hi $stuName, a ${best.percent}% match (\"${best.item.desc}\") was found for your lost \"${grp.lost.desc}\". Open the app to claim it."
+                                    launchSmsComposer(ctx, stuPhone, msg)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Notify via SMS", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -497,6 +543,7 @@ fun StudentsDirectoryTab(
     vm: MainViewModel,
     onEditStudent: (UserProfile) -> Unit
 ) {
+    val ctx = LocalContext.current
     val isManager = state.role == UserRole.MANAGER
     val q = state.studentsQuery.lowercase().trim()
     val list = remember(state.profiles, q) {
@@ -540,6 +587,18 @@ fun StudentsDirectoryTab(
                         Text("${p.roll}${if (p.dept.isNotBlank()) " · ${p.dept}" else ""}${if (p.year.isNotBlank()) " · ${p.year}" else ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("${p.email}${if (p.phone.isNotBlank()) " · ${p.phone}" else ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (p.phone.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        launchSmsComposer(ctx, p.phone, "Lost & Found (Admin Office): Hi ${p.name}, ")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("SMS", fontSize = 11.5.sp)
+                                }
+                            }
                             if (isManager) {
                                 OutlinedButton(onClick = { onEditStudent(p) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
                                     Text("Edit / Photo", fontSize = 11.5.sp)
@@ -743,6 +802,176 @@ fun AdminToolsTab(state: AppUiState, vm: MainViewModel) {
                             Text(AppConstants.formatDateTimeDisplay(null, h.at), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         StatusPill("OTP verified", Color(0xFFDCFCE7), GoodGreen)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun launchSmsComposer(ctx: Context, phone: String, message: String) {
+    val (ok, err) = MediaUtils.openSmsComposer(ctx, phone, message)
+    if (!ok) {
+        Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun AdminSmsTab(state: AppUiState) {
+    val ctx = LocalContext.current
+    var search by remember { mutableStateOf("") }
+    var selectedStudent by remember { mutableStateOf<UserProfile?>(null) }
+    var phoneInput by remember { mutableStateOf("") }
+    var selectedTemplate by remember { mutableStateOf("pickup") }
+    var messageInput by remember {
+        mutableStateOf("Lost & Found: Please visit the Admin Office with your College ID regarding your item.")
+    }
+
+    val filteredStudents = remember(state.profiles, search) {
+        val q = search.lowercase().trim()
+        state.profiles.filter { p ->
+            q.isEmpty() || "${p.name} ${p.roll} ${p.phone} ${p.dept}".lowercase().contains(q)
+        }
+    }
+
+    fun applyTemplate(tpl: String, stu: UserProfile?) {
+        selectedTemplate = tpl
+        val name = stu?.name?.ifBlank { "Student" } ?: "Student"
+        val readyClaim = stu?.let { s ->
+            state.claims.firstOrNull { it.studentId == s.uid && it.status == "ready" }
+        }
+        val activeClaim = stu?.let { s ->
+            state.claims.firstOrNull { it.studentId == s.uid && it.status in setOf("requested", "in_person", "approved", "ready") }
+        }
+        messageInput = when (tpl) {
+            "pickup" -> {
+                val itemTxt = readyClaim?.itemDesc ?: activeClaim?.itemDesc ?: "your claimed item"
+                val codeTxt = readyClaim?.handoverCode?.takeIf { it.length == 6 }
+                    ?.let { " (Code: ${it.substring(0, 3)} ${it.substring(3)})" } ?: ""
+                "Lost & Found: Hi $name, \"$itemTxt\" is ready for pickup at the Admin Office$codeTxt. Please bring your College ID."
+            }
+            "sensitive" -> "Lost & Found: Hi $name, a sensitive document (ID card / ATM card / Certificate) matching your details is at the Admin Office. Bring your College ID to collect it."
+            "match" -> "Lost & Found: Hi $name, an item matching your lost report has been found! Open the Lost & Found app to review and submit a claim."
+            "in_person" -> "Lost & Found: Hi $name, please visit the Admin Office with your College ID and physical proof to verify ownership of your claimed item."
+            else -> "Lost & Found: Hi $name, "
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Send SMS Alert", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "Pick a student and template to open your SMS app pre-filled and ready to send.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("1. Recipient", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    OutlinedTextField(
+                        value = phoneInput,
+                        onValueChange = { phoneInput = it },
+                        label = { Text("Student phone number") },
+                        placeholder = { Text("Select student below or enter number") },
+                        leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("2. Quick Message Template", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val templates = listOf(
+                            "pickup" to "Ready + OTP",
+                            "sensitive" to "Sensitive Item",
+                            "match" to "Match Alert",
+                            "in_person" to "In-Person Proof",
+                            "custom" to "Custom"
+                        )
+                        items(templates) { (key, label) ->
+                            FilterChip(
+                                selected = selectedTemplate == key,
+                                onClick = { applyTemplate(key, selectedStudent) },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = messageInput,
+                        onValueChange = { messageInput = it },
+                        label = { Text("SMS Message") },
+                        minLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        onClick = { launchSmsComposer(ctx, phoneInput, messageInput) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open SMS App (Ready to Send)", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Quick-Pick Student (${filteredStudents.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search student by name, roll, or phone...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        items(filteredStudents, key = { it.uid }) { stu ->
+            val isSelected = selectedStudent?.uid == stu.uid
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.fillMaxWidth().clickable {
+                    selectedStudent = stu
+                    phoneInput = stu.phone
+                    applyTemplate(selectedTemplate, stu)
+                    if (stu.phone.isBlank()) {
+                        Toast.makeText(ctx, "${stu.name} has no phone number saved yet.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AvatarCircle(name = stu.name, photoDataUri = stu.photo, size = 38.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(stu.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "${stu.roll.ifBlank { "No roll" }} · ${stu.phone.ifBlank { "No phone saved" }}",
+                            fontSize = 12.sp,
+                            color = if (stu.phone.isBlank()) BadRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isSelected) {
+                        StatusPill("Selected", BrandTeal.copy(alpha = 0.15f), BrandTeal)
                     }
                 }
             }

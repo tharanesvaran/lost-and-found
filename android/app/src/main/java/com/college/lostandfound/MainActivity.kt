@@ -230,6 +230,11 @@ fun LostFoundRootScreen(
                                                 onClick = { showMoreAdminMenu = false; vm.switchTab("add") }
                                             )
                                             DropdownMenuItem(
+                                                text = { Text("Send SMS Alert") },
+                                                leadingIcon = { Icon(Icons.Default.Sms, null) },
+                                                onClick = { showMoreAdminMenu = false; vm.switchTab("sms") }
+                                            )
+                                            DropdownMenuItem(
                                                 text = { Text("Reports, CSV & Settings") },
                                                 leadingIcon = { Icon(Icons.Default.BarChart, null) },
                                                 onClick = { showMoreAdminMenu = false; vm.switchTab("reports") }
@@ -309,6 +314,7 @@ fun LostFoundRootScreen(
                                 "matches" -> AdminMatchesTab(state)
                                 "students" -> StudentsDirectoryTab(state, vm) { stu -> editTarget = Pair(stu, false) }
                                 "admins" -> AdminsManageTab(state, vm)
+                                "sms" -> AdminSmsTab(state)
                                 "reports" -> AdminToolsTab(state, vm)
                                 "profile" -> ProfileTab(state, vm) {
                                     state.profile?.let { p -> editTarget = Pair(p, true) }
