@@ -11,6 +11,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.flow.MutableSharedFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -110,9 +111,87 @@ class NotifTrackerStore(context: Context) {
     fun clearUser(uid: String) {
         val editor = prefs.edit()
         for (k in prefs.all.keys) {
-            if (k.contains("_${uid}_")) editor.remove(k)
+            if (k.contains("_${uid}_") || k == "hist_$uid") editor.remove(k)
         }
         editor.apply()
+    }
+
+    @Synchronized
+    fun getHistory(uid: String): List<NotifHistoryEntry> {
+        val raw = prefs.getString("hist_$uid", null) ?: return emptyList()
+        val cutoff = System.currentTimeMillis() - 7L * AppConstants.DAY_MS
+        val out = ArrayList<NotifHistoryEntry>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ts = o.optLong("ts", 0L)
+                if (ts >= cutoff) {
+                    out.add(
+                        NotifHistoryEntry(
+                            id = o.optString("id"),
+                            title = o.optString("title"),
+                            body = o.optString("body"),
+                            isAlert = o.optBoolean("isAlert", false),
+                            targetTab = o.optString("targetTab").takeIf { it.isNotBlank() },
+                            ts = ts,
+                            read = o.optBoolean("read", false)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out.sortedByDescending { it.ts }
+    }
+
+    @Synchronized
+    fun appendHistory(uid: String, title: String, body: String, isAlert: Boolean, targetTab: String?) {
+        val nowMs = System.currentTimeMillis()
+        val current = getHistory(uid).toMutableList()
+        // Deduplicate identical alert within 10s
+        if (current.any { it.title == title && it.body == body && (nowMs - it.ts) < 10_000L }) return
+        current.add(
+            0,
+            NotifHistoryEntry(
+                id = "${nowMs}_${current.size}",
+                title = title,
+                body = body,
+                isAlert = isAlert,
+                targetTab = targetTab,
+                ts = nowMs,
+                read = false
+            )
+        )
+        saveHistoryList(uid, current.take(60))
+    }
+
+    @Synchronized
+    fun markAllHistoryRead(uid: String) {
+        val updated = getHistory(uid).map { it.copy(read = true) }
+        saveHistoryList(uid, updated)
+    }
+
+    @Synchronized
+    fun clearHistory(uid: String) {
+        prefs.edit().remove("hist_$uid").apply()
+    }
+
+    private fun saveHistoryList(uid: String, list: List<NotifHistoryEntry>) {
+        val arr = JSONArray()
+        for (h in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", h.id)
+                    .put("title", h.title)
+                    .put("body", h.body)
+                    .put("isAlert", h.isAlert)
+                    .put("targetTab", h.targetTab ?: "")
+                    .put("ts", h.ts)
+                    .put("read", h.read)
+            )
+        }
+        prefs.edit().putString("hist_$uid", arr.toString()).apply()
     }
 }
 
@@ -281,6 +360,28 @@ object SupabaseParsers {
         }
         return list.sortedByDescending { it.at }
     }
+
+    fun parseBroadcasts(d: JSONObject?): List<BroadcastNotice> {
+        if (d == null) return emptyList()
+        val arr = d.optJSONArray("list") ?: return emptyList()
+        val out = ArrayList<BroadcastNotice>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isNotBlank()) {
+                out.add(
+                    BroadcastNotice(
+                        id = id,
+                        title = o.optString("title"),
+                        body = o.optString("body"),
+                        by = o.optString("by"),
+                        at = o.optLong("at", 0L)
+                    )
+                )
+            }
+        }
+        return out.sortedByDescending { it.at }
+    }
 }
 
 object NotifEvaluator {
@@ -332,7 +433,8 @@ object NotifEvaluator {
         uid: String,
         items: List<FoundItem>,
         myLost: List<LostReport>,
-        claims: List<ClaimItem>
+        claims: List<ClaimItem>,
+        broadcasts: List<BroadcastNotice> = emptyList()
     ): List<PendingAppNotification> {
         val out = ArrayList<PendingAppNotification>()
 
@@ -388,6 +490,23 @@ object NotifEvaluator {
                         "3 incorrect handover codes were entered for \"${c.itemDesc}\". Locked for $mins minute(s).",
                         isAlert = true,
                         targetTab = "myclaims"
+                    )
+                )
+            }
+        }
+        // 4. Admin broadcast announcements / instructions
+        val bIds = broadcasts.map { it.id }
+        if (!store.isInitialized(uid, "student_broadcasts")) {
+            store.seedSet(uid, "student_broadcasts", bIds)
+        } else {
+            val newBIds = store.filterNewAndRecord(uid, "student_broadcasts", bIds).toSet()
+            broadcasts.filter { it.id in newBIds }.forEach { b ->
+                out.add(
+                    PendingAppNotification(
+                        b.title.ifBlank { "Campus Notice" },
+                        b.body,
+                        isAlert = true,
+                        targetTab = "browse"
                     )
                 )
             }
@@ -535,6 +654,8 @@ object NotifEvaluator {
 
         val itemsDocs = api.getCollection("items")
         val pubItems = itemsDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }
+        val broadcastsDoc = try { api.getDoc("settings", "broadcasts") } catch (_: Exception) { null }
+        val broadcasts = SupabaseParsers.parseBroadcasts(broadcastsDoc?.data)
 
         val alerts = if (role == UserRole.STUDENT) {
             val claimsDocs = api.getCollection("claims", "studentId", session.uid)
@@ -542,7 +663,7 @@ object NotifEvaluator {
             val userDocs = api.getCollection("data/users/${session.uid}")
             val myLost = userDocs.filter { it.id != "profile" && it.data.optString("kind") == "lost" }
                 .map { SupabaseParsers.parseLostReport(it.id, it.data, session.uid) }
-            evaluateStudent(store, session.uid, pubItems, myLost, claims)
+            evaluateStudent(store, session.uid, pubItems, myLost, claims, broadcasts)
         } else {
             val claims = api.getCollection("claims").map { SupabaseParsers.parseClaim(it.id, it.data) }
             val privItems = api.getCollection("itemPrivate").map { SupabaseParsers.parseFoundItem(it.id, it.data) }
@@ -552,6 +673,7 @@ object NotifEvaluator {
         }
 
         alerts.forEach { n ->
+            store.appendHistory(session.uid, n.title, n.body, n.isAlert, n.targetTab)
             notifications.showSystemNotification(n.title, n.body, n.targetTab)
         }
     }

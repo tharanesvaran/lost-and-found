@@ -493,8 +493,78 @@ async function setNotifEnabled(val){
   }
 }
 
-function sendNotification(title,body,onClick,type='match'){
+function getNotifHistKey(){return 'lf_notif_hist_'+(S.me?.id||'guest')}
+function getNotifHistory(){
+  const cutoff=now()-7*DAY;
+  let arr=[];
+  try{arr=JSON.parse(localStorage.getItem(getNotifHistKey())||'[]')}catch(e){arr=[]}
+  if(!Array.isArray(arr))arr=[];
+  const pruned=arr.filter(x=>x&&x.ts>=cutoff).sort((a,b)=>b.ts-a.ts).slice(0,60);
+  if(pruned.length!==arr.length){try{localStorage.setItem(getNotifHistKey(),JSON.stringify(pruned))}catch(e){}}
+  return pruned;
+}
+function saveNotifHistory(list){
+  try{localStorage.setItem(getNotifHistKey(),JSON.stringify(list.slice(0,60)))}catch(e){}
+  updateBellBadge();
+}
+function recordNotifHistory(title,body,type='match',viewTarget=null){
+  const list=getNotifHistory();
+  const t=now();
+  if(list.some(x=>x.title===title&&x.body===body&&(t-x.ts)<10000))return;
+  list.unshift({id:t+'_'+Math.random().toString(36).slice(2,7),title,body,type,view:viewTarget||'',ts:t,read:false});
+  saveNotifHistory(list);
+}
+function updateBellBadge(){
+  const b=$('#bellDot');
+  if(!b)return;
+  const unread=getNotifHistory().filter(x=>!x.read).length;
+  b.hidden=unread===0;
+  b.textContent=unread>9?'9+':String(unread);
+}
+function openNotifHistoryModal(){
+  const renderList=()=>{
+    const list=getNotifHistory();
+    if(!list.length)return `<div class="empty" style="padding:28px 12px">${ic('bell')}<h4 style="margin:8px 0 4px">No notifications this week</h4><p class="hint">Alerts from the last 7 days appear here automatically.</p></div>`;
+    return `<div class="list" style="gap:8px;max-height:56vh;overflow:auto;margin-top:10px">${list.map(n=>`<div class="card" data-nh-id="${esc(n.id)}" data-nh-view="${esc(n.view||'')}" style="padding:12px 14px;cursor:${n.view?'pointer':'default'};background:${n.read?'var(--surface)':'var(--brand-soft)'};border-color:${n.read?'var(--line)':'var(--brand)'}">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+        <b style="font-size:13.5px;color:var(--fg)">${esc(n.title)}</b>
+        <span class="hint" style="font-size:11px;white-space:nowrap">${fmtDate(n.ts)}</span>
+      </div>
+      <div class="hint" style="font-size:12.5px;margin-top:4px;color:var(--fg);opacity:.88">${esc(n.body)}</div>
+    </div>`).join('')}</div>`;
+  };
+  modal(`<h3>${ic('bell')} Notifications (Last 7 days)</h3><p class="hint">Recent alerts kept automatically for 7 days.</p>
+    <div id="nhBody">${renderList()}</div>
+    <div class="row" style="gap:8px;margin-top:14px;justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" class="btn ghost sm" id="nhReadAll">Mark all read</button>
+      <button type="button" class="btn ghost sm" id="nhClear" style="color:var(--bad)">Clear history</button>
+    </div>`,(s,close)=>{
+      const bindItems=()=>{
+        $$('[data-nh-id]',s).forEach(el=>el.onclick=()=>{
+          const id=el.dataset.nhId,vw=el.dataset.nhView;
+          const upd=getNotifHistory().map(x=>x.id===id?{...x,read:true}:x);
+          saveNotifHistory(upd);
+          if(vw&&VIEWS[vw]){close();S.view=vw;draw(true)}
+          else{$('#nhBody',s).innerHTML=renderList();bindItems()}
+        });
+      };
+      bindItems();
+      $('#nhReadAll',s).onclick=()=>{
+        saveNotifHistory(getNotifHistory().map(x=>({...x,read:true})));
+        $('#nhBody',s).innerHTML=renderList();bindItems();
+        toast('All notifications marked read');
+      };
+      $('#nhClear',s).onclick=()=>{
+        saveNotifHistory([]);
+        $('#nhBody',s).innerHTML=renderList();
+        toast('Notification history cleared');
+      };
+    });
+}
+
+function sendNotification(title,body,onClick,type='match',viewTarget=null){
   if(!isNotifEnabled())return;
+  recordNotifHistory(title,body,type,viewTarget);
   playChime(type);
   showAppBanner(title,body,onClick);
   if(window.AndroidNative&&window.AndroidNative.postNotification){
@@ -542,7 +612,7 @@ function memDb(){const data={},subs=[];const notify=p=>subs.filter(s=>s.col===p)
   onSnapshot(n){const s={col:name,run:()=>n({docs:Object.keys(data).filter(k=>k.startsWith(name+'/')&&!k.slice(name.length+1).includes('/')).map(k=>({id:k.split('/').pop(),exists:true,data:()=>data[k]}))})};subs.push(s);s.run();return()=>{}}};return api};
  return{collection:col,doc:p=>{const i=p.lastIndexOf('/');return col(p.slice(0,i)).doc(p.slice(i+1))}}}
 const S={db:null,user:null,dl:null,demo:false,me:null,role:null,isManager:false,adminName:'',profile:null,view:'',
-  items:[],returns:[],priv:[],claims:[],answers:[],lost:[],found:[],profiles:[],handovers:[],reports:[],allowlist:[],adminUsers:[],settings:{holdDays:45},pick:null,prefill:null,filter:'all',q:''};
+  items:[],returns:[],priv:[],claims:[],answers:[],lost:[],found:[],profiles:[],handovers:[],reports:[],allowlist:[],adminUsers:[],broadcasts:[],settings:{holdDays:45},pick:null,prefill:null,filter:'all',q:''};
 
 /* ---------- Supabase adapter: Firestore-style API over one "docs" table, so the app below is unchanged ---------- */
 function sbAuth(sb){
@@ -883,6 +953,7 @@ function startApp(){
     });
     sub('returns','returns');
     UNSUBS.push(S.db.doc('settings/main').onSnapshot(d=>{if(d.exists)S.settings={...S.settings,...d.data()};changed()},()=>{}));
+    UNSUBS.push(S.db.doc('settings/broadcasts').onSnapshot(d=>{S.broadcasts=(d.exists&&Array.isArray(d.data().list))?d.data().list:[];if(S.role==='student')checkStudentBroadcasts();changed()},()=>{}));
     if(S.role==='admin'){
       sub('itemPrivate','priv',()=>{
         privLoaded=true;
@@ -971,7 +1042,7 @@ function draw(switchOnly=false){
   window.scrollTo(0,0);
 }
 function changed(){if(!S.role)return;const live=['browse','myclaims','dash','claims','matches','students','admins','handover','reports','settings','profile'];if(live.includes(S.view)){clearTimeout(changed.t);changed.t=setTimeout(()=>{if(!S.role||!live.includes(S.view))return;if(S.view==='browse'&&$('#browse-items')){drawBrowseItems()}else if(S.view==='students'&&$('#slist')){drawStudents()}else{paint(false)}$$('.nv .dot').forEach(d=>d.remove());const navItems=(S.role==='admin')?getAdminNav():NAV.student;navItems.forEach(([v],i)=>{const n=badge(v);if(n)$$('.nv[data-v]')[i]?.insertAdjacentHTML('beforeend',`<span class="dot">${n}</span>`)})},120)}}
-function head(t,p,extra=''){return `<div class="top"><div><h2>${t}</h2>${p?`<p>${p}</p>`:''}</div><div class="tools">${extra}<button class="btn ghost sm" id="theme" title="Toggle theme">${ic('sun')}</button></div></div>`}
+function head(t,p,extra=''){return `<div class="top"><div><h2>${t}</h2>${p?`<p>${p}</p>`:''}</div><div class="tools">${extra}<button class="btn ghost sm" id="notifBell" title="Notifications (Last 7 days)" style="position:relative">${ic('bell')}<span class="dot" id="bellDot" hidden style="position:absolute;top:-5px;right:-5px;min-width:17px;height:17px;border-radius:999px;background:var(--hot);color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center;padding:0 4px"></span></button><button class="btn ghost sm" id="theme" title="Toggle theme">${ic('sun')}</button></div></div>`}
 function paint(anim=true){
   const v=$('#view');const fn=VIEWS[S.view];if(!fn)return;
   const prevY=anim?0:(window.scrollY||document.documentElement.scrollTop||0);
@@ -979,6 +1050,8 @@ function paint(anim=true){
   if(!anim&&prevY){
     try{window.scrollTo({top:prevY,behavior:'instant'})}catch(e){window.scrollTo(0,prevY)}
   }
+  updateBellBadge();
+  $('#notifBell')&&($('#notifBell').onclick=openNotifHistoryModal);
   $('#theme')&&($('#theme').onclick=()=>{const d=document.documentElement,cur=d.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'),n=cur==='dark'?'light':'dark';d.dataset.theme=n;store.set('lf_theme',n)});
   $$('.rise',v).forEach((e,i)=>{if(!e.style.getPropertyValue('--i'))e.style.setProperty('--i',Math.min(i,12))});
   countUp(v);(AFTER[S.view]||(()=>{}))();
@@ -1097,7 +1170,9 @@ async function doSignOut(){
   seenClaimStatuses.clear();
   claimStatusInit=false;
   seenClaimLockouts.clear();
-  Object.assign(S,{items:[],priv:[],claims:[],answers:[],lost:[],found:[],profiles:[],handovers:[],reports:[],allowlist:[],adminUsers:[]});
+  seenBroadcastIds.clear();
+  studentBroadcastInit=false;
+  Object.assign(S,{items:[],priv:[],claims:[],answers:[],lost:[],found:[],profiles:[],handovers:[],reports:[],allowlist:[],adminUsers:[],broadcasts:[]});
   S.role=null;S.isManager=false;S.me=null;S.profile=null;S.pick=null;
   if(S.auth)await S.auth.signOut().catch(()=>{});
   toast('Signed out successfully');
@@ -1481,7 +1556,7 @@ VIEWS.dash=()=>{
   const profName=S.profile?.name||S.adminName||S.me?.name||'Staff';
   const notifOn=isNotifEnabled();
 
-  return head('Dashboard',`Signed in as ${esc(S.adminName)} (${roleName})`,`<button class="btn ghost sm" id="dashProfileTopBtn" style="margin-right:8px">${ic('user')}Profile</button><button class="btn sm" data-v="add">${ic('plus')}Add item</button>`)+
+  return head('Dashboard',`Signed in as ${esc(S.adminName)} (${roleName})`,`<button class="btn ghost sm" id="dashBroadcastBtn" style="margin-right:6px">${ic('bell')}Broadcast Notice</button><button class="btn ghost sm" id="dashProfileTopBtn" style="margin-right:8px">${ic('user')}Profile</button><button class="btn sm" data-v="add">${ic('plus')}Add item</button>`)+
   `<div class="card rise" style="margin-bottom:14px;background:var(--surface2);border:1px solid var(--line);border-radius:18px;padding:14px 18px">
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;cursor:pointer" onclick="S.view='profile';draw(true)">
@@ -1671,6 +1746,7 @@ function drawItems(){
 
 AFTER.dash=()=>{
   $('[data-v=add]',$('#view')).onclick=()=>{S.view='add';draw()};
+  $('#dashBroadcastBtn')&&($('#dashBroadcastBtn').onclick=openBroadcastModal);
   $('#dashProfileTopBtn')&&($('#dashProfileTopBtn').onclick=()=>{S.view='profile';draw(true)});
   $('#dashViewProfileBtn')&&($('#dashViewProfileBtn').onclick=()=>{S.view='profile';draw(true)});
   const notifBtn=$('#dashNotifToggleBtn');
@@ -2607,6 +2683,49 @@ function checkAdminLostReports(){
 
 const seenClaimStatuses=new Map();
 let claimStatusInit=false;
+const seenBroadcastIds=new Set();
+let studentBroadcastInit=false;
+function checkStudentBroadcasts(){
+  if(S.role!=='student')return;
+  const list=Array.isArray(S.broadcasts)?S.broadcasts:[];
+  if(!studentBroadcastInit){
+    list.forEach(b=>seenBroadcastIds.add(b.id));
+    studentBroadcastInit=true;
+    return;
+  }
+  list.forEach(b=>{
+    if(b&&b.id&&!seenBroadcastIds.has(b.id)){
+      seenBroadcastIds.add(b.id);
+      sendNotification(b.title||'Campus Notice',b.body||'',()=>{S.view='browse';draw(true)},'alert','browse');
+    }
+  });
+}
+async function publishStudentBroadcast(title,body){
+  const t=(title||'').trim()||'Campus Notice';
+  const b=(body||'').trim();
+  if(!b)return toast('Enter an instruction or message first.');
+  const entry={id:S.db.collection('settings').doc().id,title:t,body:b,by:S.adminName||'Admin',at:now()};
+  const nextList=[entry,...(Array.isArray(S.broadcasts)?S.broadcasts:[])].slice(0,25);
+  await S.db.doc('settings/broadcasts').set({list:nextList,updatedAt:now()});
+  S.broadcasts=nextList;
+  toast('Broadcast sent to all students');
+}
+function openBroadcastModal(){
+  modal(`<h3>${ic('bell')} Broadcast to All Students</h3><p class="hint">Send any instruction or announcement directly as a notification to all students.</p>
+    <form id="bcForm" class="list" style="gap:12px;margin-top:12px">
+      <label class="f">Notice Title<input class="in" id="bcTitle" value="Campus Notice" maxlength="80" required></label>
+      <label class="f">Instruction / Message<textarea class="in" id="bcBody" required placeholder="e.g. Cultural Fest lost items are held at Block A desk until Friday 4 PM."></textarea></label>
+      <button class="btn" id="bcSendBtn">Send Broadcast to All Students</button>
+    </form>`,(s,close)=>{
+      $('#bcForm',s).onsubmit=async e=>{
+        e.preventDefault();
+        const btn=$('#bcSendBtn',s);if(btn){btn.disabled=true;btn.textContent='Sending...';}
+        try{await publishStudentBroadcast($('#bcTitle',s).value,$('#bcBody',s).value);close();draw(true);}
+        catch(err){if(btn){btn.disabled=false;btn.textContent='Send Broadcast to All Students';}toast('Could not send broadcast');}
+      };
+    });
+}
+
 function notifyStudentClaimStatus(c){
   const navMy=()=>{S.view='myclaims';draw(true)};
   if(c.status==='approved'){
@@ -2826,10 +2945,27 @@ VIEWS.settings=()=>{
   </div>
 </div>
 
+<div class="card rise" style="max-width:560px;margin-top:16px">
+  <h3 style="font-size:18px;margin-bottom:4px">Broadcast Instruction to All Students</h3>
+  <p class="hint" style="margin-bottom:10px">Type any instruction or announcement below to notify all students immediately.</p>
+  <form id="settingsBcForm" style="display:grid;gap:10px">
+    <label class="f">Notice Title<input class="in" id="setBcTitle" value="Campus Notice" maxlength="80" required></label>
+    <label class="f">Instruction / Message<textarea class="in" id="setBcBody" required placeholder="Type any notice or instruction for all students..."></textarea></label>
+    <button class="btn sm" id="setBcSend" style="justify-self:start">${ic('bell')}Send Broadcast to All Students</button>
+  </form>
+  ${(S.broadcasts&&S.broadcasts.length)?`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:grid;gap:6px"><b style="font-size:13px">Recent Sent Broadcasts</b>${S.broadcasts.slice(0,5).map(b=>`<div style="padding:8px 10px;border-radius:10px;background:var(--surface2);font-size:12.5px"><b>${esc(b.title||'Campus Notice')}</b> <span class="hint">· ${fmtDate(b.at)}</span><div class="hint" style="margin-top:2px">${esc(b.body)}</div></div>`).join('')}</div>`:''}
+</div>
+
 <div class="card rise" style="max-width:560px;margin-top:16px"><h3 style="font-size:18px">Staff &amp; Admin Roles</h3><p class="hint" style="margin:6px 0 12px"><b>Primary Manager:</b> tharanesvaran07@gmail.com (Full Manager privileges).<br>${S.isManager?`As a <b>Manager</b>, you can add new staff, change roles between Admin and Manager, or remove staff directly in the app from the <b>Admins</b> tab.`:`Your current role is <b>Admin</b>. Contact the Manager to update staff roles.`}</p>${S.isManager?`<button class="btn sm" onclick="S.view='admins';draw()">${ic('shield')}Manage staff in Admins tab</button>`:''}</div>`};
 AFTER.settings=()=>{
   $('#hd').oninput=e=>$('#hv').textContent=e.target.value+' days';
   $('#sv').onclick=async()=>{await S.db.doc('settings/main').set({holdDays:+$('#hd').value});toast('Settings saved')};
+  $('#settingsBcForm')&&($('#settingsBcForm').onsubmit=async e=>{
+    e.preventDefault();
+    const btn=$('#setBcSend');if(btn){btn.disabled=true;btn.textContent='Sending...';}
+    try{await publishStudentBroadcast($('#setBcTitle').value,$('#setBcBody').value);draw(true);}
+    catch(err){if(btn){btn.disabled=false;btn.textContent='Send Broadcast to All Students';}toast('Could not send broadcast');}
+  });
 
   const stoggle=$('#settingsNotifToggle');
   const sstatus=$('#settingsNotifStatus');

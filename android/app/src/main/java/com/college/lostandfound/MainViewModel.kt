@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.random.Random
@@ -47,6 +48,9 @@ data class AppUiState(
     val handovers: List<HandoverRecord> = emptyList(),
     val allowlist: List<AdminAllowEntry> = emptyList(),
     val myReturns: List<ReturnEntry> = emptyList(),
+    val broadcasts: List<BroadcastNotice> = emptyList(),
+    val notifHistory: List<NotifHistoryEntry> = emptyList(),
+    val unreadNotifCount: Int = 0,
     val toastMessage: String? = null,
     val activeBanner: InAppBannerData? = null
 )
@@ -324,6 +328,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 val itemsDocs = api.getCollection("items")
                 val pubItems = itemsDocs.map { SupabaseParsers.parseFoundItem(it.id, it.data) }.sortedByDescending { it.foundAt }
+                val broadcastsDoc = try { api.getDoc("settings", "broadcasts") } catch (_: Exception) { null }
+                val broadcastsList = SupabaseParsers.parseBroadcasts(broadcastsDoc?.data)
 
                 val claimsDocs = if (state.role == UserRole.STUDENT) {
                     api.getCollection("claims", "studentId", user.uid)
@@ -343,6 +349,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .map { SupabaseParsers.parseLostReport(it.id, it.data, user.uid) }
                         .sortedByDescending { it.ts }
 
+                    val hist = notifStore.getHistory(user.uid)
                     _ui.update {
                         it.copy(
                             isSyncing = false,
@@ -351,10 +358,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             publicItems = pubItems,
                             myLostReports = myLost,
                             claims = claimsList,
-                            myReturns = returnsList
+                            myReturns = returnsList,
+                            broadcasts = broadcastsList,
+                            notifHistory = hist,
+                            unreadNotifCount = hist.count { h -> !h.read }
                         )
                     }
-                    val alerts = NotifEvaluator.evaluateStudent(notifStore, user.uid, pubItems, myLost, claimsList)
+                    val alerts = NotifEvaluator.evaluateStudent(notifStore, user.uid, pubItems, myLost, claimsList, broadcastsList)
                     dispatchPendingNotifications(alerts)
                 } else {
                     val privDocs = api.getCollection("itemPrivate")
@@ -370,6 +380,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val allowDocs = api.getCollection("adminAllowlist")
                     val allowList = SupabaseParsers.parseAllowlist(allowDocs)
 
+                    val hist = notifStore.getHistory(user.uid)
                     _ui.update {
                         it.copy(
                             isSyncing = false,
@@ -382,7 +393,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             profiles = profilesList,
                             handovers = handoversList,
                             allowlist = allowList,
-                            myReturns = returnsList
+                            myReturns = returnsList,
+                            broadcasts = broadcastsList,
+                            notifHistory = hist,
+                            unreadNotifCount = hist.count { h -> !h.read }
                         )
                     }
                     sweepExpiredItems(privItems)
@@ -414,8 +428,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun triggerAppNotification(title: String, body: String, isAlert: Boolean, targetTab: String?) {
         if (!_ui.value.notifsEnabled) return
+        val uid = _ui.value.authUser?.uid ?: api.session?.uid
+        if (!uid.isNullOrBlank()) {
+            notifStore.appendHistory(uid, title, body, isAlert, targetTab)
+        }
+        val hist = if (!uid.isNullOrBlank()) notifStore.getHistory(uid) else _ui.value.notifHistory
         _ui.update {
             it.copy(
+                notifHistory = hist,
+                unreadNotifCount = hist.count { h -> !h.read },
                 activeBanner = InAppBannerData(
                     title = title,
                     body = body,
@@ -425,6 +446,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         notifications.showSystemNotification(title, body, targetTab)
+    }
+
+    fun markAllNotificationsRead() {
+        val uid = _ui.value.authUser?.uid ?: api.session?.uid ?: return
+        notifStore.markAllHistoryRead(uid)
+        val hist = notifStore.getHistory(uid)
+        _ui.update { it.copy(notifHistory = hist, unreadNotifCount = 0) }
+    }
+
+    fun clearNotificationHistory() {
+        val uid = _ui.value.authUser?.uid ?: api.session?.uid ?: return
+        notifStore.clearHistory(uid)
+        _ui.update { it.copy(notifHistory = emptyList(), unreadNotifCount = 0) }
+        showToast("Notification history cleared")
+    }
+
+    fun sendBroadcastNotice(title: String, body: String) {
+        val state = _ui.value
+        if (state.role == UserRole.STUDENT) return
+        val cleanBody = body.trim()
+        val cleanTitle = title.trim().ifBlank { "Campus Notice" }
+        if (cleanBody.isBlank()) {
+            showToast("Enter an instruction or message first.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val entry = BroadcastNotice(
+                    id = api.newId(),
+                    title = cleanTitle,
+                    body = cleanBody,
+                    by = state.adminName.ifBlank { "Admin" },
+                    at = System.currentTimeMillis()
+                )
+                val existingDoc = try { api.getDoc("settings", "broadcasts") } catch (_: Exception) { null }
+                val existing = SupabaseParsers.parseBroadcasts(existingDoc?.data)
+                val nextList = (listOf(entry) + existing).take(25)
+                val arr = JSONArray()
+                for (b in nextList) {
+                    arr.put(
+                        JSONObject()
+                            .put("id", b.id)
+                            .put("title", b.title)
+                            .put("body", b.body)
+                            .put("by", b.by)
+                            .put("at", b.at)
+                    )
+                }
+                api.setDoc("settings", "broadcasts", JSONObject().put("list", arr).put("updatedAt", System.currentTimeMillis()))
+                _ui.update { it.copy(broadcasts = nextList) }
+                showToast("Broadcast sent to all students")
+            } catch (e: Exception) {
+                showToast("Could not send broadcast: ${e.message ?: "error"}")
+            }
+        }
     }
 
     fun sendClaimTypingNotification(itemDesc: String) {

@@ -122,6 +122,24 @@ data class ReturnEntry(
     val at: Long
 )
 
+data class BroadcastNotice(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val by: String = "",
+    val at: Long = 0L
+)
+
+data class NotifHistoryEntry(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val isAlert: Boolean = false,
+    val targetTab: String? = null,
+    val ts: Long = System.currentTimeMillis(),
+    val read: Boolean = false
+)
+
 data class MapPick(
     val x: Int,
     val y: Int,

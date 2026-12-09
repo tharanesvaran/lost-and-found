@@ -978,3 +978,88 @@ fun AdminSmsTab(state: AppUiState) {
         }
     }
 }
+
+@Composable
+fun AdminBroadcastTab(state: AppUiState, vm: MainViewModel) {
+    var title by remember { mutableStateOf("Campus Notice") }
+    var body by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Broadcast Notice", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "Send any instruction or announcement directly as an instant notification to all students.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Notice title") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        label = { Text("Instruction / Message for students") },
+                        placeholder = { Text("e.g. Cultural Fest lost items are held at Block A desk until Friday 4 PM.") },
+                        minLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (body.isNotBlank()) {
+                                vm.sendBroadcastNotice(title, body)
+                                body = ""
+                            } else {
+                                vm.sendBroadcastNotice(title, body)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Send Broadcast to All Students", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Recent Sent Broadcasts (${state.broadcasts.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+        if (state.broadcasts.isEmpty()) {
+            item {
+                Text("No campus notices sent yet.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            items(state.broadcasts, key = { it.id }) { b ->
+                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(b.title.ifBlank { "Campus Notice" }, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
+                            Text(AppConstants.formatDateTimeDisplay(null, b.at), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(b.body, fontSize = 13.sp)
+                        if (b.by.isNotBlank()) {
+                            Text("Sent by ${b.by}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

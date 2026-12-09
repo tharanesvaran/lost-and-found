@@ -149,6 +149,7 @@ fun LostFoundRootScreen(
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showMoreAdminMenu by remember { mutableStateOf(false) }
+    var showNotifHistory by remember { mutableStateOf(false) }
 
     val homeTab = if (state.role == UserRole.STUDENT) "browse" else "dash"
 
@@ -209,6 +210,22 @@ fun LostFoundRootScreen(
                                 }
                             },
                             actions = {
+                                IconButton(onClick = { showNotifHistory = true }) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (state.unreadNotifCount > 0) {
+                                                Badge {
+                                                    Text(
+                                                        if (state.unreadNotifCount > 9) "9+" else "${state.unreadNotifCount}",
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Notifications, contentDescription = "Notification history")
+                                    }
+                                }
                                 IconButton(onClick = { vm.refreshNow(silent = false) }) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                                 }
@@ -233,6 +250,11 @@ fun LostFoundRootScreen(
                                                 text = { Text("Send SMS Alert") },
                                                 leadingIcon = { Icon(Icons.Default.Sms, null) },
                                                 onClick = { showMoreAdminMenu = false; vm.switchTab("sms") }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Broadcast Notice") },
+                                                leadingIcon = { Icon(Icons.Default.Campaign, null) },
+                                                onClick = { showMoreAdminMenu = false; vm.switchTab("broadcast") }
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("Reports, CSV & Settings") },
@@ -315,6 +337,7 @@ fun LostFoundRootScreen(
                                 "students" -> StudentsDirectoryTab(state, vm) { stu -> editTarget = Pair(stu, false) }
                                 "admins" -> AdminsManageTab(state, vm)
                                 "sms" -> AdminSmsTab(state)
+                                "broadcast" -> AdminBroadcastTab(state, vm)
                                 "reports" -> AdminToolsTab(state, vm)
                                 "profile" -> ProfileTab(state, vm) {
                                     state.profile?.let { p -> editTarget = Pair(p, true) }
@@ -372,6 +395,59 @@ fun LostFoundRootScreen(
             vm = vm,
             onDismiss = { editTarget = null }
         )
+    }
+
+    if (showNotifHistory) {
+        CloseableDialog(
+            title = "Notifications (Last 7 days)",
+            subtitle = "Recent alerts kept automatically for 7 days.",
+            onDismiss = { showNotifHistory = false }
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (state.notifHistory.isEmpty()) {
+                    Text(
+                        "No notifications in the last 7 days.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    state.notifHistory.forEach { n ->
+                        Surface(
+                            onClick = {
+                                vm.markAllNotificationsRead()
+                                n.targetTab?.let { vm.switchTab(it) }
+                                showNotifHistory = false
+                            },
+                            color = if (n.read) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(n.title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                                    Text(
+                                        AppConstants.formatDateTimeDisplay(null, n.ts),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(n.body, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                if (state.notifHistory.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { vm.markAllNotificationsRead() }) { Text("Mark all read", fontSize = 12.sp) }
+                        TextButton(onClick = { vm.clearNotificationHistory() }) { Text("Clear", color = BadRed, fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
     }
 
     if (showSignOutConfirm) {
